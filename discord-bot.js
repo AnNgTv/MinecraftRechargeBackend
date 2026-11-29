@@ -209,6 +209,9 @@ if (!TOKEN) {
         status: error.response?.status || null,
         apiCode: error.response?.data?.code || null,
         apiMessage: typeof error.response?.data?.message === 'string' ? error.response.data.message.slice(0, 180) : null,
+        retryAfter: error.response?.headers?.['retry-after'] || null,
+        rateLimitReset: error.response?.headers?.['x-ratelimit-reset-after'] || null,
+        cfRay: error.response?.headers?.['cf-ray'] || null,
         message: error.response ? null : String(error.message).slice(0, 180)
       }));
     }
