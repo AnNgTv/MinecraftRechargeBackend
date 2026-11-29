@@ -192,6 +192,12 @@ if (!TOKEN) {
   async function startDiscordBot() {
     if (!KEY) throw new Error('DISCORD_BOT_SHARED_KEY is required when the bot token is configured.');
     console.log('[Discord] Starting Gateway login...');
+    try {
+      const gateway = await axios.get('https://discord.com/api/v10/gateway', { timeout: 10000 });
+      console.log('[Discord] Discord REST preflight:', gateway.status, gateway.data?.url ? 'gateway URL received' : 'no gateway URL');
+    } catch (error) {
+      console.error('[Discord] Discord REST preflight failed:', error.code || error.response?.status || error.message);
+    }
     const timer = setTimeout(() => {
       if (!client.isReady()) console.warn('[Discord] Gateway login is taking longer than 20 seconds; waiting for Discord connection.');
     }, 20000);
