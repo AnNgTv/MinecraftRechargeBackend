@@ -43,7 +43,7 @@ if (!TOKEN) {
       new SlashCommandBuilder().setName('ping').setDescription('Kiểm tra trạng thái bot NIGHTMARE TCYT.'),
       new SlashCommandBuilder().setName('verify').setDescription('Mở trang liên kết tài khoản Minecraft với Discord.'),
       new SlashCommandBuilder().setName('sync').setDescription('Đồng bộ xác minh và rank Minecraft với Discord.'),
-      new SlashCommandBuilder().setName('credits').setDescription('Xem và xử lý yêu cầu cộng xu/tiền đang chờ.').setDefaultMemberPermissions('0'),
+      new SlashCommandBuilder().setName('credits').setDescription('Xem và xử lý yêu cầu cộng xu/tiền đang chờ.'),
     ].map(command => command.toJSON());
   }
 
@@ -133,7 +133,8 @@ if (!TOKEN) {
         if (interaction.commandName === 'verify') return interaction.reply({ content: 'Đăng nhập tài khoản Minecraft trên website, sau đó chọn **Liên kết Discord**: ' + SUPPORT_URL, ephemeral: true });
         if (interaction.commandName === 'sync') {
           await interaction.deferReply({ ephemeral: true });
-          const result = await syncMember(interaction.member, true);
+          const member = await interaction.guild.members.fetch(interaction.user.id);
+          const result = await syncMember(member, true);
           if (!result.linked) return interaction.editReply('Chưa tìm thấy liên kết. Hãy dùng `/verify` trước.');
           return interaction.editReply('Đã đồng bộ **' + result.username + '** • Rank: **' + result.rank + '**.');
         }
