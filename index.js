@@ -805,8 +805,20 @@ registerPayments(app, pool, authenticateToken, executeMcCommand)
 
 app.listen(PORT, () => {
     console.log(`Backend server running on port ${PORT}`);
-    if (process.env.DISCORD_BOT_TOKEN) {
+    const hasDiscordToken = Boolean(process.env.DISCORD_BOT_TOKEN);
+    const hasDiscordSharedKey = Boolean(process.env.DISCORD_BOT_SHARED_KEY);
+    console.log('[Discord] Runtime configuration:', JSON.stringify({
+        botTokenConfigured: hasDiscordToken,
+        sharedKeyConfigured: hasDiscordSharedKey
+    }));
+    if (!hasDiscordToken) {
+        console.warn('[Discord] Bot not started: DISCORD_BOT_TOKEN is missing from this service runtime.');
+        return;
+    }
+    try {
         const { startDiscordBot } = require('./discord-bot');
-        startDiscordBot().catch(err => console.error('Discord bot startup failed:', err.message));
+        startDiscordBot().catch(err => console.error('[Discord] Bot startup failed:', err.message));
+    } catch (err) {
+        console.error('[Discord] Bot module failed to load:', err.message);
     }
 });
