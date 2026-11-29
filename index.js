@@ -74,6 +74,23 @@ async function ensureSyncSchema() {
     }
 }
 
+async function ensureDiscordSchema() {
+    await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_discord_links (
+        minecraft_username VARCHAR(16) NOT NULL PRIMARY KEY,
+        discord_user_id VARCHAR(20) NOT NULL UNIQUE,
+        discord_username VARCHAR(64) NOT NULL,
+        discord_global_name VARCHAR(64) NULL,
+        linked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_discord_link_states (
+        nonce CHAR(64) PRIMARY KEY,
+        minecraft_username VARCHAR(16) NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_discord_link_expiry (expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+}
 function requirePluginKey(req, res, next) {
     const supplied = req.get('X-Plugin-Key') || '';
     if (!PLUGIN_SHARED_KEY || supplied.length !== PLUGIN_SHARED_KEY.length ||
@@ -339,6 +356,96 @@ app.post('/internal/commands/:id/complete', requirePluginKey, async (req, res) =
     }
 });
 
+// Discord OAuth2 account linking and bot-facing identity endpoints.
+function discordSupportRedirect(status) {
+    const target = new URL(process.env.DISCORD_SUPPORT_PAGE_URL || 'https://anngtv.github.io/nmtcyt.github.io/support/');
+    target.searchParams.set('discord_link', status);
+    return target.toString();
+}
+
+app.get('/api/discord/status', authenticateToken, async (req, res) => {
+    try {
+        await ensureDiscordSchema();
+        const [rows] = await pool.execute('SELECT discord_user_id, discord_username, discord_global_name, linked_at FROM nightmare_discord_links WHERE LOWER(minecraft_username)=LOWER(?) LIMIT 1', [req.user.username]);
+        if (!rows.length) return res.json({ status: 'success', linked: false });
+        return res.json({ status: 'success', linked: true, discord: { id: rows[0].discord_user_id, username: rows[0].discord_username, globalName: rows[0].discord_global_name, linkedAt: rows[0].linked_at } });
+    } catch (err) {
+        console.error('Discord link status failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Không đọc được trạng thái liên kết Discord.' });
+    }
+});
+
+app.get('/api/discord/link', authenticateToken, async (req, res) => {
+    const clientId = process.env.DISCORD_CLIENT_ID;
+    const redirectUri = process.env.DISCORD_REDIRECT_URI;
+    if (!clientId || !redirectUri) return res.status(503).json({ status: 'error', message: 'Discord OAuth2 chưa được cấu hình.' });
+    try {
+        await ensureDiscordSchema();
+        const nonce = crypto.randomBytes(32).toString('hex');
+        await pool.execute('INSERT INTO nightmare_discord_link_states (nonce, minecraft_username, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 10 MINUTE))', [nonce, req.user.username]);
+        const query = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirectUri, scope: 'identify', state: nonce });
+        return res.json({ status: 'success', url: 'https://discord.com/oauth2/authorize?' + query.toString() });
+    } catch (err) {
+        console.error('Discord OAuth start failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Không thể bắt đầu liên kết Discord.' });
+    }
+});
+
+app.get('/api/discord/callback', async (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const fail = status => res.redirect(discordSupportRedirect(status));
+    if (!code || !/^[a-f0-9]{64}$/i.test(state)) return fail('invalid');
+    const clientId = process.env.DISCORD_CLIENT_ID;
+    const clientSecret = process.env.DISCORD_CLIENT_SECRET;
+    const redirectUri = process.env.DISCORD_REDIRECT_URI;
+    if (!clientId || !clientSecret || !redirectUri) return fail('not_configured');
+    let conn;
+    try {
+        await ensureDiscordSchema();
+        conn = await pool.getConnection();
+        await conn.beginTransaction();
+        const [states] = await conn.execute('SELECT minecraft_username FROM nightmare_discord_link_states WHERE nonce=? AND used_at IS NULL AND expires_at>NOW() FOR UPDATE', [state]);
+        if (!states.length) { await conn.rollback(); return fail('expired'); }
+        const username = states[0].minecraft_username;
+        const [used] = await conn.execute('UPDATE nightmare_discord_link_states SET used_at=NOW() WHERE nonce=? AND used_at IS NULL', [state]);
+        if (!used.affectedRows) { await conn.rollback(); return fail('expired'); }
+        await conn.commit();
+        const form = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, grant_type: 'authorization_code', code, redirect_uri: redirectUri });
+        const tokenResponse = await axios.post('https://discord.com/api/oauth2/token', form.toString(), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 });
+        const accessToken = tokenResponse.data && tokenResponse.data.access_token;
+        if (!accessToken) return fail('oauth_error');
+        const userResponse = await axios.get('https://discord.com/api/users/@me', { headers: { Authorization: 'Bearer ' + accessToken }, timeout: 15000 });
+        const discordUser = userResponse.data || {};
+        if (!/^\d{17,20}$/.test(String(discordUser.id || '')) || typeof discordUser.username !== 'string') return fail('oauth_error');
+        const [existing] = await pool.execute('SELECT minecraft_username, discord_user_id FROM nightmare_discord_links WHERE LOWER(minecraft_username)=LOWER(?) OR discord_user_id=?', [username, discordUser.id]);
+        if (existing.some(row => String(row.minecraft_username).toLowerCase() !== username.toLowerCase() || String(row.discord_user_id) !== String(discordUser.id))) return fail('already_linked');
+        await pool.execute(`INSERT INTO nightmare_discord_links (minecraft_username, discord_user_id, discord_username, discord_global_name)
+            VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE discord_username=VALUES(discord_username), discord_global_name=VALUES(discord_global_name), linked_at=CURRENT_TIMESTAMP`,
+            [username, discordUser.id, discordUser.username.slice(0, 64), typeof discordUser.global_name === 'string' ? discordUser.global_name.slice(0, 64) : null]);
+        return fail('success');
+    } catch (err) {
+        if (conn) await conn.rollback().catch(() => {});
+        console.error('Discord OAuth callback failed:', err.response?.status || err.code || err.message);
+        return fail('oauth_error');
+    } finally { if (conn) conn.release(); }
+});
+
+app.get('/internal/discord/player/:discordId', requireDiscordKey, async (req, res) => {
+    if (!/^\d{17,20}$/.test(String(req.params.discordId || ''))) return res.status(400).json({ status: 'error', message: 'Invalid Discord ID' });
+    try {
+        await ensureDiscordSchema();
+        await ensureSyncSchema();
+        const [rows] = await pool.execute(`SELECT l.minecraft_username AS username, s.rank_name AS rank
+            FROM nightmare_discord_links l LEFT JOIN nightmare_player_sync s ON LOWER(s.username)=LOWER(l.minecraft_username)
+            WHERE l.discord_user_id=? LIMIT 1`, [req.params.discordId]);
+        if (!rows.length) return res.status(404).json({ status: 'error', message: 'Discord account is not linked.' });
+        return res.json({ status: 'success', player: rows[0] });
+    } catch (err) {
+        console.error('Discord player lookup failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Discord player lookup unavailable.' });
+    }
+});
 // --- API AUTH ---
 
 app.post('/api/auth/register', async (req, res) => {
@@ -689,6 +796,7 @@ app.get('/api/health', async (req, res) => {
 });
 
 ensureSyncSchema().then(() => console.log('Minecraft sync schema ready')).catch(err => console.error('Minecraft sync schema unavailable:', err.code || 'DB_ERROR'));
+ensureDiscordSchema().then(() => console.log('Discord link schema ready')).catch(err => console.error('Discord link schema unavailable:', err.code || 'DB_ERROR'));
 const { registerPayments } = require('./payments');
 registerPayments(app, pool, authenticateToken, executeMcCommand)
     .then(() => console.log('Payment order schema ready'))
@@ -697,4 +805,8 @@ registerPayments(app, pool, authenticateToken, executeMcCommand)
 
 app.listen(PORT, () => {
     console.log(`Backend server running on port ${PORT}`);
+    if (process.env.DISCORD_BOT_TOKEN) {
+        const { startDiscordBot } = require('./discord-bot');
+        startDiscordBot().catch(err => console.error('Discord bot startup failed:', err.message));
+    }
 });
