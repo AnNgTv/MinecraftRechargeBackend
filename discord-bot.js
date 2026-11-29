@@ -48,7 +48,15 @@ if (!TOKEN) {
   }
 
   async function syncMember(member, quiet) {
-    const response = await api.get('/internal/discord/player/' + member.id);
+    let response;
+    try { response = await api.get('/internal/discord/player/' + member.id); }
+    catch (error) {
+      if (error.response?.status === 404) {
+        if (!quiet) await member.send('Tài khoản Discord này chưa được liên kết với Minecraft. Mở ' + SUPPORT_URL + ' để đăng nhập và liên kết.').catch(() => {});
+        return { linked: false };
+      }
+      throw error;
+    }
     const player = response.data && response.data.player;
     if (!player) {
       if (!quiet) await member.send('Tài khoản Discord này chưa được liên kết với Minecraft. Mở ' + SUPPORT_URL + ' để đăng nhập và liên kết.').catch(() => {});
@@ -139,7 +147,8 @@ if (!TOKEN) {
           return interaction.editReply('Đã đồng bộ **' + result.username + '** • Rank: **' + result.rank + '**.');
         }
         if (interaction.commandName === 'credits') {
-          if (!isStaff(interaction.member)) return interaction.reply({ content: 'Bạn không có quyền dùng lệnh này.', ephemeral: true });
+          const member = await interaction.guild.members.fetch(interaction.user.id);
+          if (!isStaff(member)) return interaction.reply({ content: 'Bạn không có quyền dùng lệnh này.', ephemeral: true });
           await interaction.deferReply({ ephemeral: true });
           const response = await api.get('/internal/discord/credits/pending');
           const requests = response.data && response.data.requests || [];
@@ -149,7 +158,8 @@ if (!TOKEN) {
         }
       }
       if (interaction.isButton() && interaction.customId.startsWith('credit:')) {
-        if (!isStaff(interaction.member)) return interaction.reply({ content: 'Bạn không có quyền xử lý yêu cầu này.', ephemeral: true });
+        const member = await interaction.guild.members.fetch(interaction.user.id);
+        if (!isStaff(member)) return interaction.reply({ content: 'Bạn không có quyền xử lý yêu cầu này.', ephemeral: true });
         const parts = interaction.customId.split(':');
         const decision = parts[1];
         const id = parts.slice(2).join(':');
