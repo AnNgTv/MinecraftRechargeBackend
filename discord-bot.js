@@ -179,10 +179,29 @@ if (!TOKEN) {
     }
   });
 
+  client.on('debug', message => {
+    if (/websocket|heartbeat|identify|ready|session/i.test(message)) console.log('[Discord][debug]', message.slice(0, 240));
+  });
+  client.on('warn', message => console.warn('[Discord][warn]', String(message).slice(0, 300)));
+  client.on('error', error => console.error('[Discord][client error]', error.message));
+  client.on('shardError', error => console.error('[Discord][shard error]', error.message));
+  client.on('shardDisconnect', (event, shardId) => console.warn('[Discord] Gateway disconnected:', shardId, event.code, event.reason || ''));
+  client.on('shardReconnecting', shardId => console.log('[Discord] Gateway reconnecting:', shardId));
+  client.on('shardReady', shardId => console.log('[Discord] Gateway shard ready:', shardId));
+
   async function startDiscordBot() {
     if (!KEY) throw new Error('DISCORD_BOT_SHARED_KEY is required when the bot token is configured.');
-    await client.login(TOKEN);
-    return true;
+    console.log('[Discord] Starting Gateway login...');
+    const timer = setTimeout(() => {
+      if (!client.isReady()) console.warn('[Discord] Gateway login is taking longer than 20 seconds; waiting for Discord connection.');
+    }, 20000);
+    try {
+      await client.login(TOKEN);
+      console.log('[Discord] Gateway login promise resolved.');
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   module.exports = { startDiscordBot };
 }
