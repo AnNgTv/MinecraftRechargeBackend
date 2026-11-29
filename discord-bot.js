@@ -196,7 +196,13 @@ if (!TOKEN) {
       const gateway = await axios.get('https://discord.com/api/v10/gateway', { timeout: 10000 });
       console.log('[Discord] Discord REST preflight:', gateway.status, gateway.data?.url ? 'gateway URL received' : 'no gateway URL');
     } catch (error) {
-      console.error('[Discord] Discord REST preflight failed:', error.code || error.response?.status || error.message);
+      console.error('[Discord] Discord REST preflight failed:', JSON.stringify({
+        code: error.code || null,
+        status: error.response?.status || null,
+        apiCode: error.response?.data?.code || null,
+        apiMessage: typeof error.response?.data?.message === 'string' ? error.response.data.message.slice(0, 180) : null,
+        message: error.response ? null : String(error.message).slice(0, 180)
+      }));
     }
     const timer = setTimeout(() => {
       if (!client.isReady()) console.warn('[Discord] Gateway login is taking longer than 20 seconds; waiting for Discord connection.');
