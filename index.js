@@ -431,6 +431,21 @@ app.get('/api/discord/callback', async (req, res) => {
     } finally { if (conn) conn.release(); }
 });
 
+// Unlink only the Discord account attached to the authenticated Minecraft username.
+app.post('/api/discord/unlink', authenticateToken, async (req, res) => {
+    try {
+        await ensureDiscordSchema();
+        const [result] = await pool.execute(
+            'DELETE FROM nightmare_discord_links WHERE LOWER(minecraft_username)=LOWER(?)',
+            [req.user.username]
+        );
+        return res.json({ status: 'success', unlinked: result.affectedRows > 0 });
+    } catch (err) {
+        console.error('Discord unlink failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Không thể hủy liên kết Discord lúc này.' });
+    }
+});
+
 app.get('/internal/discord/player/:discordId', requireDiscordKey, async (req, res) => {
     if (!/^\d{17,20}$/.test(String(req.params.discordId || ''))) return res.status(400).json({ status: 'error', message: 'Invalid Discord ID' });
     try {
