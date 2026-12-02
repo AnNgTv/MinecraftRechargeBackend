@@ -311,8 +311,9 @@ app.get('/internal/commands/pending', requirePluginKey, async (req, res) => {
 
 // Only an administrator can approve a request after independently verifying payment/authorization.
 app.post('/internal/commands/:id/approve', requireAdminKey, async (req, res) => {
+    const moderator = String(req.body?.moderator || 'Minecraft admin').trim().slice(0, 64);
     try {
-        const [result] = await pool.execute("UPDATE nightmare_game_commands SET status='approved', result_message='Đã được quản trị viên duyệt.' WHERE id=? AND status='pending'", [req.params.id]);
+        const [result] = await pool.execute("UPDATE nightmare_game_commands SET status='approved', result_message='Đã được quản trị viên duyệt.', reviewed_by=?, reviewed_at=NOW() WHERE id=? AND status='pending'", [moderator, req.params.id]);
         if (!result.affectedRows) return res.status(409).json({ status: 'error', message: 'Yêu cầu không tồn tại hoặc không còn ở trạng thái chờ duyệt.' });
         return res.json({ status: 'success', approved: true });
     } catch (err) {
