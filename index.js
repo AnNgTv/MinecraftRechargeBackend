@@ -270,7 +270,7 @@ app.get('/internal/commands/notifications', requirePluginKey, async (req, res) =
     if (!/^[A-Za-z0-9_]{1,16}$/.test(username)) return res.status(400).json({ status: 'error', message: 'Invalid username.' });
     try {
         const [rows] = await pool.execute(
-            "SELECT id, command_type AS type, amount, status, result_message AS message, completed_at AS completedAt FROM nightmare_game_commands WHERE LOWER(username)=LOWER(?) AND status IN ('completed','failed','rejected') AND notification_delivered_at IS NULL ORDER BY completed_at ASC LIMIT 20",
+            "SELECT id, command_type AS type, amount, status, result_message AS message, completed_at AS completedAt FROM nightmare_game_commands WHERE LOWER(username)=LOWER(?) AND status IN ('completed','failed','rejected') AND notification_delivered_at IS NULL ORDER BY COALESCE(completed_at, reviewed_at, created_at) ASC LIMIT 20",
             [username]
         );
         return res.json({ status: 'success', notifications: rows });
