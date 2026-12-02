@@ -60,6 +60,7 @@ async function ensureSyncSchema() {
         completed_at TIMESTAMP NULL,
         reviewed_by VARCHAR(64) NULL,
         reviewed_at TIMESTAMP NULL,
+        notification_delivered_at TIMESTAMP NULL,
         INDEX idx_nightmare_commands_user (username, created_at),
         INDEX idx_nightmare_commands_status (status, created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
@@ -67,7 +68,8 @@ async function ensureSyncSchema() {
     await pool.query("ALTER TABLE nightmare_game_commands MODIFY status ENUM('pending','approved','rejected','processing','completed','failed') NOT NULL DEFAULT 'pending'");
     for (const column of [
         ['reviewed_by', 'VARCHAR(64) NULL'],
-        ['reviewed_at', 'TIMESTAMP NULL']
+        ['reviewed_at', 'TIMESTAMP NULL'],
+        ['notification_delivered_at', 'TIMESTAMP NULL']
     ]) {
         try { await pool.query(`ALTER TABLE nightmare_game_commands ADD COLUMN ${column[0]} ${column[1]}`); }
         catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
@@ -259,6 +261,38 @@ app.get('/api/game/credits/:id', authenticateToken, async (req, res) => {
         return res.json({ status: 'success', request: rows[0] });
     } catch (err) {
         return res.status(503).json({ status: 'error', message: 'Không đọc được trạng thái yêu cầu.' });
+    }
+});
+
+// Deliver durable result notifications when a player next joins the server.
+app.get('/internal/commands/notifications', requirePluginKey, async (req, res) => {
+    const username = String(req.query.username || '').trim();
+    if (!/^[A-Za-z0-9_]{1,16}$/.test(username)) return res.status(400).json({ status: 'error', message: 'Invalid username.' });
+    try {
+        const [rows] = await pool.execute(
+            "SELECT id, command_type AS type, amount, status, result_message AS message, completed_at AS completedAt FROM nightmare_game_commands WHERE LOWER(username)=LOWER(?) AND status IN ('completed','failed') AND notification_delivered_at IS NULL ORDER BY completed_at ASC LIMIT 20",
+            [username]
+        );
+        return res.json({ status: 'success', notifications: rows });
+    } catch (err) {
+        console.error('Game notification fetch failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Notification queue unavailable.' });
+    }
+});
+
+app.post('/internal/commands/notifications/ack', requirePluginKey, async (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(id => typeof id === 'string' && /^[0-9a-fA-F-]{36}$/.test(id)).slice(0, 20) : [];
+    if (!ids.length) return res.status(400).json({ status: 'error', message: 'No valid notification IDs.' });
+    try {
+        const placeholders = ids.map(() => '?').join(',');
+        const [result] = await pool.execute(
+            "UPDATE nightmare_game_commands SET notification_delivered_at=NOW() WHERE id IN (" + placeholders + ") AND status IN ('completed','failed') AND notification_delivered_at IS NULL",
+            ids
+        );
+        return res.json({ status: 'success', acknowledged: result.affectedRows });
+    } catch (err) {
+        console.error('Game notification acknowledgement failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Could not acknowledge notifications.' });
     }
 });
 
