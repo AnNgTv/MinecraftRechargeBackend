@@ -300,7 +300,7 @@ app.post('/internal/commands/notifications/ack', requirePluginKey, async (req, r
 app.get('/internal/commands/pending', requirePluginKey, async (req, res) => {
     try {
         const [rows] = await pool.execute(
-            "SELECT id, username, command_type AS type, amount, created_at AS createdAt FROM nightmare_game_commands WHERE status='pending' ORDER BY created_at ASC LIMIT 30"
+            "SELECT id, username, command_type AS type, amount, created_at AS createdAt FROM nightmare_game_commands WHERE status='pending' ORDER BY created_at ASC, id ASC LIMIT 30"
         );
         return res.json({ status: 'success', requests: rows });
     } catch (err) {
@@ -325,7 +325,7 @@ app.post('/internal/commands/:id/approve', requireAdminKey, async (req, res) => 
 app.get('/internal/discord/credits/pending', requireDiscordKey, async (req, res) => {
     try {
         const [rows] = await pool.execute(
-            "SELECT id, username, command_type AS type, amount, created_at AS createdAt FROM nightmare_game_commands WHERE status='pending' ORDER BY created_at ASC LIMIT 50"
+            "SELECT id, username, command_type AS type, amount, created_at AS createdAt FROM nightmare_game_commands WHERE status='pending' ORDER BY created_at ASC, id ASC LIMIT 50"
         );
         return res.json({ status: 'success', requests: rows });
     } catch (err) {
@@ -361,7 +361,7 @@ app.post('/internal/commands/claim', requirePluginKey, async (req, res) => {
     try {
         conn = await pool.getConnection();
         await conn.beginTransaction();
-        const [rows] = await conn.query("SELECT id, username, command_type AS type, amount FROM nightmare_game_commands WHERE status='approved' ORDER BY created_at ASC LIMIT 1 FOR UPDATE");
+        const [rows] = await conn.query("SELECT id, username, command_type AS type, amount FROM nightmare_game_commands WHERE status='approved' ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE");
         if (!rows.length) { await conn.commit(); return res.json({ status: 'success', command: null }); }
         const command = rows[0];
         await conn.execute("UPDATE nightmare_game_commands SET status='processing', claimed_at=NOW() WHERE id=? AND status='approved'", [command.id]);
