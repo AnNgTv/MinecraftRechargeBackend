@@ -37,7 +37,7 @@ async function ensurePaymentSchema(pool) {
     id CHAR(36) PRIMARY KEY,
     payment_code VARCHAR(24) NOT NULL UNIQUE,
     username VARCHAR(16) NOT NULL,
-    transaction_type ENUM('recharge','donation') NOT NULL,
+    transaction_type ENUM('recharge','server','donation') NOT NULL,
     amount_vnd BIGINT UNSIGNED NOT NULL,
     base_points BIGINT UNSIGNED NOT NULL,
     bonus_percent INT UNSIGNED NOT NULL DEFAULT 0,
@@ -51,6 +51,13 @@ async function ensurePaymentSchema(pool) {
     INDEX idx_nightmare_payment_user (username, created_at),
     INDEX idx_nightmare_payment_status (status, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_server_bonus_claims (
+    username VARCHAR(16) NOT NULL PRIMARY KEY,
+    order_id CHAR(36) NOT NULL UNIQUE,
+    claimed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  try { await pool.query("ALTER TABLE nightmare_payment_orders MODIFY transaction_type ENUM('recharge','server','donation') NOT NULL"); }
+  catch (err) { throw err; }
   await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_payment_events (
     transaction_id VARCHAR(100) PRIMARY KEY,
     order_id CHAR(36) NULL,
@@ -120,6 +127,7 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
       enabled: cfg.enabled,
       rate: cfg.rate,
       donationBonus: cfg.donationBonus,
+      firstTimeBonus: cfg.donationBonus,
       eventBonus: cfg.eventBonus,
       amounts: AMOUNTS
     });
@@ -131,21 +139,48 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
     const type = String(req.body?.type || '').toLowerCase();
     const cfg = paymentConfig();
     if (!cfg.enabled) return res.status(503).json({ status: 'error', message: 'Thanh toán ngân hàng chưa được cấu hình đầy đủ.' });
-    if (!USERNAME_RE.test(username) || !AMOUNTS.includes(amount) || !['recharge', 'donation'].includes(type)) {
+    if (!USERNAME_RE.test(username) || !AMOUNTS.includes(amount) || !['recharge', 'server', 'donation'].includes(type)) {
       return res.status(400).json({ status: 'error', message: 'Loại giao dịch, số tiền hoặc tài khoản không hợp lệ.' });
     }
 
     const basePoints = Math.floor((amount / 1000) * cfg.rate);
-    const bonusPercent = cfg.eventBonus + (type === 'donation' ? cfg.donationBonus : 0);
-    const bonusPoints = Math.floor(basePoints * bonusPercent / 100);
-    const totalPoints = basePoints + bonusPoints;
+    let bonusPercent = type === 'recharge' ? 0 : cfg.eventBonus;
     const id = crypto.randomUUID();
     const paymentCode = 'NTCYT' + crypto.randomBytes(6).toString('hex').toUpperCase();
+    let conn;
     try {
-      await pool.execute(`INSERT INTO nightmare_payment_orders
+      if (type === 'donation') {
+        conn = await pool.getConnection();
+        await conn.beginTransaction();
+        const [players] = await conn.execute(
+          'SELECT minecraft_uuid FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1 FOR UPDATE',
+          [username]
+        );
+        if (!players.length) {
+          await conn.rollback();
+          return res.status(409).json({ status: 'error', message: 'Bạn cần vào server Minecraft ít nhất một lần để mở bonus người mới.' });
+        }
+        const [claimed] = await conn.execute(
+          'SELECT order_id FROM nightmare_server_bonus_claims WHERE LOWER(username)=LOWER(?) LIMIT 1',
+          [username]
+        );
+        const [pending] = await conn.execute(
+          "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type='donation' AND status='pending' AND expires_at>NOW() LIMIT 1",
+          [username]
+        );
+        if (claimed.length || pending.length) {
+          await conn.rollback();
+          return res.status(409).json({ status: 'error', message: claimed.length ? 'Bonus người mới đã được sử dụng.' : 'Bạn đang có đơn bonus người mới chưa thanh toán.' });
+        }
+        bonusPercent += cfg.donationBonus;
+      }
+      const bonusPoints = Math.floor(basePoints * bonusPercent / 100);
+      const totalPoints = basePoints + bonusPoints;
+      await (conn || pool).execute(`INSERT INTO nightmare_payment_orders
         (id,payment_code,username,transaction_type,amount_vnd,base_points,bonus_percent,bonus_points,total_points,expires_at)
         VALUES (?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(), INTERVAL 30 MINUTE))`,
         [id, paymentCode, username, type, amount, basePoints, bonusPercent, bonusPoints, totalPoints]);
+      if (conn) await conn.commit();
 
       const qr = new URL(`https://img.vietqr.io/image/${encodeURIComponent(process.env.BANK_BIN)}-${encodeURIComponent(process.env.BANK_ACCOUNT)}-compact2.png`);
       qr.searchParams.set('amount', String(amount));
@@ -163,9 +198,10 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
         }
       });
     } catch (err) {
+      if (conn) await conn.rollback();
       console.error('Payment order create failed:', err.code || 'DB_ERROR');
       return res.status(503).json({ status: 'error', message: 'Không tạo được đơn thanh toán. Vui lòng thử lại.' });
-    }
+    } finally { if (conn) conn.release(); }
   });
 
   app.get('/api/payments/orders/:id', authenticateToken, async (req, res) => {
@@ -368,7 +404,9 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
             [crypto.randomUUID(), order.username, amount, 'deposit:'+order.id]);
           await conn.execute("UPDATE nightmare_payment_orders SET status='fulfilled' WHERE id=?", [order.id]);
         } else {
-          // Donations retain the existing direct-to-game points flow.
+          if (order.transaction_type === 'donation') {
+            await conn.execute('INSERT INTO nightmare_server_bonus_claims (username,order_id) VALUES (?,?)', [order.username, order.id]);
+          }
           await conn.execute(`INSERT INTO nightmare_game_commands
             (id,username,command_type,amount,status,result_message)
             VALUES (?,?,'points',?,'approved','Ủng hộ qua SePay đã xác minh.')`,
