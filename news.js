@@ -104,6 +104,24 @@ function registerNews(app, pool, authenticateToken) {
             return res.status(503).json({ status: 'error', message: 'Không tải được danh sách quản lý.' });
         }
     });
+    app.get('/api/news/manage/articles/:id', authenticateToken, async (req, res) => {
+        const role = newsAccess(req.user.username);
+        if (!role) return res.status(403).json({ status: 'error', message: 'Bạn không có quyền quản lý tin tức.' });
+        try {
+            await ready;
+            const sql = role === 'owner'
+                ? 'SELECT id, slug, category, title, excerpt, content, cover_image AS coverImage, status FROM nightmare_news_articles WHERE id=? LIMIT 1'
+                : 'SELECT id, slug, category, title, excerpt, content, cover_image AS coverImage, status FROM nightmare_news_articles WHERE id=? AND LOWER(author_username)=LOWER(?) LIMIT 1';
+            const params = role === 'owner' ? [req.params.id] : [req.params.id, req.user.username];
+            const [rows] = await pool.execute(sql, params);
+            if (!rows.length) return res.status(404).json({ status: 'error', message: 'Không tìm thấy bài viết.' });
+            return res.json({ status: 'success', article: rows[0] });
+        } catch (err) {
+            console.error('[News] Manage article read failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không đọc được bài viết.' });
+        }
+    });
+
     app.post('/api/news/manage/articles', authenticateToken, async (req, res) => {
         const role = newsAccess(req.user.username);
         if (!role) return res.status(403).json({ status: 'error', message: 'Bạn không có quyền đăng tin.' });
