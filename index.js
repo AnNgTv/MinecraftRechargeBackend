@@ -228,7 +228,7 @@ app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
 // Credit requests are reserved for linked players with an eligible Minecraft rank.
 const ELIGIBLE_CREDIT_RANKS = new Set(['nitroboost', 'vip', 'mvp', 'donator']);
 function normalizeCreditRank(value) {
-    return String(value || '').trim().toLowerCase().replace(/[\\s_-]+/g, '');
+    return String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
 }
 
 app.get('/api/game/credits/eligibility', authenticateToken, async (req, res) => {
