@@ -468,6 +468,43 @@ app.post('/internal/commands/:id/complete', requirePluginKey, async (req, res) =
             [success ? 'completed' : 'failed', message || (success ? 'Đã cộng thành công.' : 'Server từ chối giao dịch.'), req.params.id]
         );
         if (!result.affectedRows) return res.status(409).json({ status: 'error', message: 'Request is not processing or was already finalized.' });
+        if (!success) {
+            // Refund wallet funds if this failed command originated from a wallet exchange.
+            let conn;
+            try {
+                conn = await pool.getConnection();
+                await conn.beginTransaction();
+                const [debits] = await conn.execute(
+                    "SELECT username, amount_vnd, points FROM nightmare_wallet_transactions WHERE reference_id=? AND transaction_type='exchange' FOR UPDATE",
+                    ['exchange:' + req.params.id]
+                );
+                if (debits.length) {
+                    const [refunds] = await conn.execute(
+                        "SELECT id FROM nightmare_wallet_transactions WHERE reference_id=? LIMIT 1",
+                        ['refund:' + req.params.id]
+                    );
+                    if (!refunds.length) {
+                        const debit = debits[0];
+                        await conn.execute(
+                            'INSERT INTO nightmare_wallet_accounts (username,balance_vnd,total_deposited_vnd) VALUES (?, ?, 0) ON DUPLICATE KEY UPDATE balance_vnd=balance_vnd+VALUES(balance_vnd)',
+                            [debit.username, Number(debit.amount_vnd)]
+                        );
+                        await conn.execute(
+                            "INSERT INTO nightmare_wallet_transactions (id,username,transaction_type,amount_vnd,points,reference_id,description) VALUES (?,?,'refund',?,? ,?,'Hoàn tiền do server không thể cộng xu')",
+                            [crypto.randomUUID(), debit.username, Number(debit.amount_vnd), Number(debit.points), 'refund:' + req.params.id]
+                        );
+                    }
+                }
+                await conn.commit();
+            } catch (refundErr) {
+                if (conn) await conn.rollback();
+                console.error('Wallet exchange refund failed:', refundErr.code || 'DB_ERROR');
+                if (conn) conn.release();
+                return res.status(503).json({ status: 'error', message: 'Lệnh thất bại nhưng hoàn tiền đang cần xử lý. Vui lòng liên hệ quản trị viên.' });
+            } finally {
+                if (conn) conn.release();
+            }
+        }
         return res.json({ status: 'success', finalized: true });
     } catch (err) {
         console.error('Game command completion failed:', err.code || 'DB_ERROR');
