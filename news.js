@@ -165,7 +165,7 @@ function registerNews(app, pool, authenticateToken) {
         try {
             await ready;
             const sql = role === 'owner'
-                ? \`UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?,
+                ? \`UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?, updated_at=NOW(),
                    published_at=CASE WHEN ?='published' THEN COALESCE(published_at, NOW()) ELSE NULL END WHERE id=?\`
                 : \`UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?,
                    published_at=CASE WHEN ?='published' THEN COALESCE(published_at, NOW()) ELSE NULL END
