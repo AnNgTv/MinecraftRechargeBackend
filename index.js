@@ -230,6 +230,22 @@ const ELIGIBLE_CREDIT_RANKS = new Set(['nitroboost', 'vip', 'mvp', 'donator']);
 function normalizeCreditRank(value) {
     return String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
 }
+const DISCORD_RANK_ROLE_MAP = (() => {
+    try { return JSON.parse(process.env.DISCORD_RANK_ROLE_MAP || '{}'); }
+    catch { return {}; }
+})();
+async function hasEligibleDiscordRankRole(discordUserId, rank) {
+    const guildId = String(process.env.DISCORD_GUILD_ID || '').trim();
+    const token = String(process.env.DISCORD_BOT_TOKEN || '').trim();
+    const roleId = Object.entries(DISCORD_RANK_ROLE_MAP)
+        .find(([name]) => normalizeCreditRank(name) === normalizeCreditRank(rank))?.[1];
+    if (!guildId || !token || !roleId) return false;
+    const response = await axios.get(
+        `https://discord.com/api/v10/guilds/${guildId}/members/${discordUserId}`,
+        { headers: { Authorization: `Bot ${token}` }, timeout: 10000 }
+    );
+    return Array.isArray(response.data?.roles) && response.data.roles.includes(String(roleId));
+}
 
 app.get('/api/game/credits/eligibility', authenticateToken, async (req, res) => {
     try {
@@ -240,8 +256,16 @@ app.get('/api/game/credits/eligibility', authenticateToken, async (req, res) => 
             LEFT JOIN nightmare_discord_links l ON LOWER(l.minecraft_username)=LOWER(s.username)
             WHERE LOWER(s.username)=LOWER(?) ORDER BY s.synced_at DESC LIMIT 1`, [req.user.username]);
         const player = rows[0];
-        const eligible = Boolean(player && ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank)) && player.discordUserId);
-        return res.json({ status: 'success', eligible, rank: player?.rank || null, discordLinked: Boolean(player?.discordUserId) });
+        const rankEligible = Boolean(player && ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank)));
+        const discordRoleEligible = Boolean(rankEligible && player?.discordUserId &&
+            await hasEligibleDiscordRankRole(player.discordUserId, player.rank));
+        return res.json({
+            status: 'success',
+            eligible: discordRoleEligible,
+            rank: player?.rank || null,
+            discordLinked: Boolean(player?.discordUserId),
+            discordRoleVerified: discordRoleEligible
+        });
     } catch (err) {
         console.error('Credit eligibility check failed:', err.code || 'DB_ERROR');
         return res.status(503).json({ status: 'error', message: 'Không kiểm tra được điều kiện nạp lúc này.' });
@@ -266,6 +290,10 @@ app.post('/api/game/credits', authenticateToken, async (req, res) => {
         const player = eligibilityRows[0];
         if (!player || !ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank)) || !player.discordUserId) {
             return res.status(403).json({ status: 'error', message: 'Chỉ tài khoản có rank NitroBoost, VIP, MVP hoặc Donator trong Minecraft và đã liên kết Discord mới được gửi yêu cầu nạp.' });
+        }
+        const discordRoleEligible = await hasEligibleDiscordRankRole(player.discordUserId, player.rank);
+        if (!discordRoleEligible) {
+            return res.status(403).json({ status: 'error', message: 'Bạn cần có role Discord tương ứng với rank Minecraft NitroBoost, VIP, MVP hoặc Donator để gửi yêu cầu nạp.' });
         }
         const [recent] = await pool.execute(
             "SELECT COUNT(*) AS total FROM nightmare_game_commands WHERE LOWER(username)=LOWER(?) AND created_at >= NOW() - INTERVAL 1 HOUR",
@@ -368,8 +396,9 @@ app.get('/internal/discord/credits/eligibility/:username', requireDiscordKey, as
             WHERE LOWER(s.username)=LOWER(?) ORDER BY s.synced_at DESC LIMIT 1`, [username]);
         const player = rows[0];
         if (!player || !player.discordUserId) return res.status(404).json({ status: 'error', message: 'Player has no linked Discord account.' });
-        if (!ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank))) {
-            return res.status(403).json({ status: 'error', message: 'Player rank is not eligible.' });
+        if (!ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank)) ||
+            !await hasEligibleDiscordRankRole(player.discordUserId, player.rank)) {
+            return res.status(403).json({ status: 'error', message: 'Player does not have the matching Discord rank role.' });
         }
         return res.json({ status: 'success', eligible: true, username: player.username, rank: player.rank, discordUserId: player.discordUserId });
     } catch (err) {
