@@ -474,6 +474,11 @@ app.post('/internal/commands/:id/complete', requirePluginKey, async (req, res) =
             await conn.rollback();
             return res.status(409).json({ status: 'error', message: 'Request is not processing or was already finalized.' });
         }
+        if (success) {
+            await conn.execute("UPDATE nightmare_owner_revenue SET status='recognized' WHERE reference_id=? AND status='pending'", ['exchange:' + req.params.id]);
+        } else {
+            await conn.execute("UPDATE nightmare_owner_revenue SET status='refunded' WHERE reference_id=? AND status='pending'", ['exchange:' + req.params.id]);
+        }
         if (!success) {
             const [debits] = await conn.execute(
                 "SELECT username, amount_vnd, points FROM nightmare_wallet_transactions WHERE reference_id=? AND transaction_type='exchange' FOR UPDATE",
@@ -991,7 +996,7 @@ app.get('/api/health', async (req, res) => {
 ensureSyncSchema().then(() => console.log('Minecraft sync schema ready')).catch(err => console.error('Minecraft sync schema unavailable:', err.code || 'DB_ERROR'));
 ensureDiscordSchema().then(() => console.log('Discord link schema ready')).catch(err => console.error('Discord link schema unavailable:', err.code || 'DB_ERROR'));
 const { registerPayments } = require('./payments');
-registerPayments(app, pool, authenticateToken, executeMcCommand)
+registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
     .then(() => console.log('Payment order schema ready'))
     .catch(err => console.error('Payment order schema unavailable:', err.code || 'DB_ERROR'));
 
