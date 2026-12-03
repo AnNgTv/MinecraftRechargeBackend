@@ -70,6 +70,19 @@ async function ensureWalletSchema(pool) {
     total_deposited_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_owner_revenue (
+    id CHAR(36) PRIMARY KEY,
+    username VARCHAR(16) NOT NULL,
+    reference_id VARCHAR(80) NOT NULL UNIQUE,
+    amount_vnd BIGINT UNSIGNED NOT NULL,
+    points BIGINT UNSIGNED NOT NULL,
+    recipient_bank VARCHAR(64) NULL,
+    recipient_name VARCHAR(100) NULL,
+    status ENUM('pending','recognized','refunded') NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_nightmare_owner_revenue_status (status, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_wallet_transactions (
     id CHAR(36) PRIMARY KEY,
     username VARCHAR(16) NOT NULL,
@@ -99,7 +112,7 @@ function extractPaymentCode(payload) {
   return (text.match(/\bNTCYT[0-9A-F]{12}\b/) || [])[0] || null;
 }
 
-function registerPayments(app, pool, authenticateToken, executeMcCommand) {
+function registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey) {
   app.get('/api/payments/config', (req, res) => {
     const cfg = paymentConfig();
     res.json({
@@ -202,6 +215,87 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand) {
     } catch (err) {
       console.error('Wallet read failed:', err.code || 'DB_ERROR');
       return res.status(503).json({ status: 'error', message: 'Không đọc được số dư ví.' });
+    }
+  });
+
+  // Exchange wallet VND into Minecraft points. Funds already reached the configured owner bank account during deposit.
+  app.post('/api/wallet/exchange', authenticateToken, async (req, res) => {
+    const username = String(req.user?.username || '');
+    const amount = Number(req.body?.amountVnd);
+    const cfg = paymentConfig();
+    if (!USERNAME_RE.test(username) || !Number.isSafeInteger(amount) || amount < 1000 || amount % 1000 !== 0) {
+      return res.status(400).json({ status: 'error', message: 'Số tiền đổi phải từ 1.000đ và là bội số của 1.000đ.' });
+    }
+    const points = Math.floor(amount / 1000 * cfg.rate);
+    if (!Number.isSafeInteger(points) || points < 1) {
+      return res.status(400).json({ status: 'error', message: 'Số xu quy đổi không hợp lệ.' });
+    }
+    let conn;
+    try {
+      await ensureWalletSchema(pool);
+      const [players] = await pool.execute(
+        'SELECT minecraft_uuid FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1',
+        [username]
+      );
+      if (!players.length) return res.status(409).json({ status: 'error', message: 'Hãy vào server Minecraft để đồng bộ tài khoản trước khi đổi xu.' });
+      conn = await pool.getConnection();
+      await conn.beginTransaction();
+      const [accounts] = await conn.execute(
+        'SELECT balance_vnd FROM nightmare_wallet_accounts WHERE LOWER(username)=LOWER(?) FOR UPDATE',
+        [username]
+      );
+      const balance = accounts.length ? Number(accounts[0].balance_vnd) : 0;
+      if (balance < amount) {
+        await conn.rollback();
+        return res.status(400).json({ status: 'error', message: 'Số dư ví không đủ.' });
+      }
+      const id = crypto.randomUUID();
+      const reference = 'exchange:' + id;
+      await conn.execute(
+        'UPDATE nightmare_wallet_accounts SET balance_vnd=balance_vnd-? WHERE LOWER(username)=LOWER(?) AND balance_vnd>=?',
+        [amount, username, amount]
+      );
+      await conn.execute(
+        "INSERT INTO nightmare_wallet_transactions (id,username,transaction_type,amount_vnd,points,reference_id,description) VALUES (?,?,'exchange',?,?,?,'Đổi số dư ví thành xu Minecraft')",
+        [crypto.randomUUID(), username, amount, points, reference]
+      );
+      await conn.execute(
+        "INSERT INTO nightmare_game_commands (id,username,command_type,amount,status,result_message) VALUES (?,?,'points',?,'approved','Đổi xu từ ví website')",
+        [id, username, points]
+      );
+      await conn.execute(
+        'INSERT INTO nightmare_owner_revenue (id,username,reference_id,amount_vnd,points,recipient_bank,recipient_name,status) VALUES (?,?,?,?,?,?,?,\'pending\')',
+        [crypto.randomUUID(), username, reference, amount, points, process.env.BANK_ACCOUNT || null, process.env.BANK_ACCOUNT_NAME || null]
+      );
+      await conn.commit();
+      return res.status(201).json({ status: 'success', exchange: { id, amountVnd: amount, points, status: 'processing', ownerRevenueStatus: 'pending' } });
+    } catch (err) {
+      if (conn) await conn.rollback();
+      console.error('Wallet exchange failed:', err.code || 'DB_ERROR');
+      return res.status(503).json({ status: 'error', message: 'Không thể đổi xu lúc này. Số dư ví chưa bị trừ nếu giao dịch thất bại.' });
+    } finally {
+      if (conn) conn.release();
+    }
+  });
+
+  // Owner-only accounting view. The admin key must never be exposed in website JavaScript.
+  if (requireAdminKey) app.get('/internal/wallet/revenue', requireAdminKey, async (req, res) => {
+    try {
+      const [totals] = await pool.query(`SELECT
+        COALESCE(SUM(CASE WHEN status='recognized' THEN amount_vnd ELSE 0 END),0) AS recognizedVnd,
+        COALESCE(SUM(CASE WHEN status='pending' THEN amount_vnd ELSE 0 END),0) AS pendingVnd,
+        COALESCE(SUM(CASE WHEN status='refunded' THEN amount_vnd ELSE 0 END),0) AS refundedVnd,
+        COUNT(*) AS exchangeCount
+        FROM nightmare_owner_revenue`);
+      const [rows] = await pool.query(`SELECT username,amount_vnd AS amountVnd,points,status,recipient_bank AS recipientBank,
+        recipient_name AS recipientName,created_at AS createdAt,reference_id AS referenceId
+        FROM nightmare_owner_revenue ORDER BY created_at DESC LIMIT 100`);
+      const t = totals[0] || {};
+      return res.json({ status: 'success', owner: { bank: process.env.BANK_ACCOUNT || null, accountName: process.env.BANK_ACCOUNT_NAME || null },
+        totals: { recognizedVnd: Number(t.recognizedVnd || 0), pendingVnd: Number(t.pendingVnd || 0), refundedVnd: Number(t.refundedVnd || 0), exchangeCount: Number(t.exchangeCount || 0) }, transactions: rows.map(x => ({...x, amountVnd:Number(x.amountVnd), points:Number(x.points)})) });
+    } catch (err) {
+      console.error('Owner revenue read failed:', err.code || 'DB_ERROR');
+      return res.status(503).json({ status: 'error', message: 'Không đọc được sổ doanh thu.' });
     }
   });
 
