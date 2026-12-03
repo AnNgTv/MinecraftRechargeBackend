@@ -5,7 +5,9 @@
 - Recharge bonus: 0% by default.
 - Donation bonus: +5%.
 - Event bonus: `PAYMENT_EVENT_BONUS_PERCENT`; it applies to both transaction types and is added to the donation bonus (not compounded).
-- Orders are stored in MySQL. A verified SePay webhook creates a row in the existing `nightmare_game_commands` queue with status `approved`; the Minecraft plugin claims, executes, and completes it through the existing queue.
+- Orders are stored in MySQL. A verified SePay webhook credits `recharge` payments to the player's website wallet (`nightmare_wallet_accounts`) and records a wallet ledger entry. It does not immediately issue PlayerPoints.
+- Players can exchange wallet funds through `POST /api/wallet/exchange`; the fixed rate is 1,000 VND = 10 PlayerPoints. The backend debits the wallet and queues the points command for the Minecraft plugin. If the plugin reports failure, the backend automatically refunds the wallet in the same database transaction that finalizes the failed command.
+- `donation` orders retain the existing direct PlayerPoints queue and donation bonus.
 - Card recharge remains separate.
 
 ## Render environment variables
@@ -20,6 +22,12 @@ Set these in the backend Render service Environment. Never put secrets in websit
 - `PAYMENT_EVENT_BONUS_PERCENT=0` (set to e.g. `20` during an event; reset to `0` afterwards).
 
 Payments stay disabled until all bank and SePay values above are configured.
+
+## Website wallet
+- `GET /api/wallet` returns the available VND balance, lifetime deposits, and recent wallet ledger entries.
+- `POST /api/wallet/exchange` accepts an integer `amount` that is at least 1,000 VND and divisible by 1,000. The player must have a Minecraft sync snapshot.
+- Exchange requests are queued as approved PlayerPoints commands. A failed command triggers an idempotent wallet refund.
+- Wallet funds are separate from the in-game Vault balance and are not spendable in the shop until a future shop checkout flow is implemented.
 
 ## SePay webhook
 Configure an HTTP POST webhook to `https://minecraftrechargebackend.onrender.com/webhooks/sepay`, with HMAC-SHA256 authentication and the same secret as `SEPAY_WEBHOOK_SECRET`. The backend checks `X-SePay-Timestamp`, `X-SePay-Signature`, inbound transfer type, destination account, unique transaction ID, exact amount, and unique order content.
