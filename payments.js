@@ -133,6 +133,35 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
     });
   });
 
+  app.get('/api/payments/first-bonus-status', authenticateToken, async (req, res) => {
+    const username = String(req.user?.username || '');
+    if (!USERNAME_RE.test(username)) return res.status(400).json({ status: 'error', eligible: false });
+    try {
+      await ensurePaymentSchema(pool);
+      const [players] = await pool.execute(
+        'SELECT minecraft_uuid FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) LIMIT 1',
+        [username]
+      );
+      const [claims] = await pool.execute(
+        'SELECT order_id FROM nightmare_server_bonus_claims WHERE LOWER(username)=LOWER(?) LIMIT 1',
+        [username]
+      );
+      const [history] = await pool.execute(
+        "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type IN ('server','donation') AND status IN ('paid','fulfilled') LIMIT 1",
+        [username]
+      );
+      const [pending] = await pool.execute(
+        "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type='donation' AND status='pending' AND expires_at>NOW() LIMIT 1",
+        [username]
+      );
+      const eligible = Boolean(players.length && !claims.length && !history.length && !pending.length);
+      return res.json({ status: 'success', eligible, reason: !players.length ? 'Chưa vào server' : claims.length || history.length ? 'Đã sử dụng bonus hoặc đã nạp server trước đây' : pending.length ? 'Đang có đơn bonus chờ thanh toán' : null });
+    } catch (err) {
+      console.error('First-time bonus status failed:', err.code || 'DB_ERROR');
+      return res.status(503).json({ status: 'error', eligible: false, message: 'Không kiểm tra được điều kiện bonus.' });
+    }
+  });
+
   app.post('/api/payments/orders', authenticateToken, async (req, res) => {
     const username = String(req.user?.username || '');
     const amount = Number(req.body?.amount);
@@ -164,13 +193,17 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
           'SELECT order_id FROM nightmare_server_bonus_claims WHERE LOWER(username)=LOWER(?) LIMIT 1',
           [username]
         );
+        const [history] = await conn.execute(
+          "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type IN ('server','donation') AND status IN ('paid','fulfilled') LIMIT 1",
+          [username]
+        );
         const [pending] = await conn.execute(
           "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type='donation' AND status='pending' AND expires_at>NOW() LIMIT 1",
           [username]
         );
-        if (claimed.length || pending.length) {
+        if (claimed.length || history.length || pending.length) {
           await conn.rollback();
-          return res.status(409).json({ status: 'error', message: claimed.length ? 'Bonus người mới đã được sử dụng.' : 'Bạn đang có đơn bonus người mới chưa thanh toán.' });
+          return res.status(409).json({ status: 'error', message: claimed.length || history.length ? 'Bonus người mới chỉ áp dụng cho lần nạp server đầu tiên.' : 'Bạn đang có đơn bonus người mới chưa thanh toán.' });
         }
         bonusPercent += cfg.donationBonus;
       }
