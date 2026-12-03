@@ -225,6 +225,29 @@ app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
     }
 });
 
+// Credit requests are reserved for linked players with an eligible Minecraft rank.
+const ELIGIBLE_CREDIT_RANKS = new Set(['nitroboost', 'vip', 'mvp', 'donator']);
+function normalizeCreditRank(value) {
+    return String(value || '').trim().toLowerCase().replace(/[\\s_-]+/g, '');
+}
+
+app.get('/api/game/credits/eligibility', authenticateToken, async (req, res) => {
+    try {
+        await ensureSyncSchema();
+        await ensureDiscordSchema();
+        const [rows] = await pool.execute(`SELECT s.rank_name AS rank, l.discord_user_id AS discordUserId
+            FROM nightmare_player_sync s
+            LEFT JOIN nightmare_discord_links l ON LOWER(l.minecraft_username)=LOWER(s.username)
+            WHERE LOWER(s.username)=LOWER(?) ORDER BY s.synced_at DESC LIMIT 1`, [req.user.username]);
+        const player = rows[0];
+        const eligible = Boolean(player && ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank)) && player.discordUserId);
+        return res.json({ status: 'success', eligible, rank: player?.rank || null, discordLinked: Boolean(player?.discordUserId) });
+    } catch (err) {
+        console.error('Credit eligibility check failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Không kiểm tra được điều kiện nạp lúc này.' });
+    }
+});
+
 // Website -> Minecraft: create a durable, owner-bound credit request.
 app.post('/api/game/credits', authenticateToken, async (req, res) => {
     const username = req.user.username;
@@ -234,6 +257,16 @@ app.post('/api/game/credits', authenticateToken, async (req, res) => {
         return res.status(400).json({ status: 'error', message: 'Loại giao dịch hoặc số lượng không hợp lệ (tối đa 1.000.000).' });
     }
     try {
+        await ensureSyncSchema();
+        await ensureDiscordSchema();
+        const [eligibilityRows] = await pool.execute(`SELECT s.rank_name AS rank, l.discord_user_id AS discordUserId
+            FROM nightmare_player_sync s
+            LEFT JOIN nightmare_discord_links l ON LOWER(l.minecraft_username)=LOWER(s.username)
+            WHERE LOWER(s.username)=LOWER(?) ORDER BY s.synced_at DESC LIMIT 1`, [username]);
+        const player = eligibilityRows[0];
+        if (!player || !ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank)) || !player.discordUserId) {
+            return res.status(403).json({ status: 'error', message: 'Chỉ tài khoản có rank NitroBoost, VIP, MVP hoặc Donator trong Minecraft và đã liên kết Discord mới được gửi yêu cầu nạp.' });
+        }
         const [recent] = await pool.execute(
             "SELECT COUNT(*) AS total FROM nightmare_game_commands WHERE LOWER(username)=LOWER(?) AND created_at >= NOW() - INTERVAL 1 HOUR",
             [username]
@@ -323,6 +356,28 @@ app.post('/internal/commands/:id/approve', requireAdminKey, async (req, res) => 
 });
 
 // Discord bot: fetch pending requests and record an auditable approve/reject decision.
+app.get('/internal/discord/credits/eligibility/:username', requireDiscordKey, async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    if (!validMinecraftUsername(username)) return res.status(400).json({ status: 'error', message: 'Invalid Minecraft username.' });
+    try {
+        await ensureSyncSchema();
+        await ensureDiscordSchema();
+        const [rows] = await pool.execute(`SELECT s.username, s.rank_name AS rank, l.discord_user_id AS discordUserId
+            FROM nightmare_player_sync s
+            LEFT JOIN nightmare_discord_links l ON LOWER(l.minecraft_username)=LOWER(s.username)
+            WHERE LOWER(s.username)=LOWER(?) ORDER BY s.synced_at DESC LIMIT 1`, [username]);
+        const player = rows[0];
+        if (!player || !player.discordUserId) return res.status(404).json({ status: 'error', message: 'Player has no linked Discord account.' });
+        if (!ELIGIBLE_CREDIT_RANKS.has(normalizeCreditRank(player.rank))) {
+            return res.status(403).json({ status: 'error', message: 'Player rank is not eligible.' });
+        }
+        return res.json({ status: 'success', eligible: true, username: player.username, rank: player.rank, discordUserId: player.discordUserId });
+    } catch (err) {
+        console.error('Discord credit eligibility failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Credit eligibility unavailable.' });
+    }
+});
+
 app.get('/internal/discord/credits/pending', requireDiscordKey, async (req, res) => {
     try {
         const [rows] = await pool.execute(
