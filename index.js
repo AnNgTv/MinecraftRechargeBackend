@@ -520,6 +520,7 @@ app.get('/api/discord/callback', async (req, res) => {
     const redirectUri = process.env.DISCORD_REDIRECT_URI;
     if (!clientId || !clientSecret || !redirectUri) return fail('not_configured');
     let conn;
+    let oauthStage = 'database';
     try {
         await ensureDiscordSchema();
         conn = await pool.getConnection();
@@ -531,22 +532,27 @@ app.get('/api/discord/callback', async (req, res) => {
         if (!used.affectedRows) { await conn.rollback(); return fail('expired'); }
         await conn.commit();
         const form = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, grant_type: 'authorization_code', code, redirect_uri: redirectUri });
+        oauthStage = 'token_exchange';
         const tokenResponse = await axios.post('https://discord.com/api/oauth2/token', form.toString(), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 });
         const accessToken = tokenResponse.data && tokenResponse.data.access_token;
         if (!accessToken) return fail('oauth_error');
+        oauthStage = 'user_identity';
         const userResponse = await axios.get('https://discord.com/api/users/@me', { headers: { Authorization: 'Bearer ' + accessToken }, timeout: 15000 });
         const discordUser = userResponse.data || {};
         if (!/^\d{17,20}$/.test(String(discordUser.id || '')) || typeof discordUser.username !== 'string') return fail('oauth_error');
         const [existing] = await pool.execute('SELECT minecraft_username, discord_user_id FROM nightmare_discord_links WHERE LOWER(minecraft_username)=LOWER(?) OR discord_user_id=?', [username, discordUser.id]);
         if (existing.some(row => String(row.minecraft_username).toLowerCase() !== username.toLowerCase() || String(row.discord_user_id) !== String(discordUser.id))) return fail('already_linked');
+        oauthStage = 'save_link';
         await pool.execute(`INSERT INTO nightmare_discord_links (minecraft_username, discord_user_id, discord_username, discord_global_name)
             VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE discord_username=VALUES(discord_username), discord_global_name=VALUES(discord_global_name), linked_at=CURRENT_TIMESTAMP`,
             [username, discordUser.id, discordUser.username.slice(0, 64), typeof discordUser.global_name === 'string' ? discordUser.global_name.slice(0, 64) : null]);
         return fail('success');
     } catch (err) {
         if (conn) await conn.rollback().catch(() => {});
-        console.error('Discord OAuth callback failed:', err.response?.status || err.code || err.message);
-        return fail('oauth_error');
+        const httpStatus = err.response?.status;
+        const retryAfter = err.response?.headers?.['retry-after'];
+        console.error('Discord OAuth callback failed:', oauthStage, httpStatus || err.code || 'UNKNOWN', httpStatus === 429 ? 'retry-after=' + (retryAfter || 'unknown') : '');
+        return fail(httpStatus === 429 ? 'rate_limited' : 'oauth_error');
     } finally { if (conn) conn.release(); }
 });
 
