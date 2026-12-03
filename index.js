@@ -510,6 +510,23 @@ app.get('/api/discord/link', authenticateToken, async (req, res) => {
     }
 });
 
+async function discordOAuthRequestWithRetry(method, url, data, config = {}) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return method === 'post'
+                ? await axios.post(url, data, config)
+                : await axios.get(url, config);
+        } catch (err) {
+            if (err.response?.status !== 429 || attempt >= 2) throw err;
+            const headers = err.response.headers || {};
+            const retryAfter = Number(headers['retry-after'] || headers['Retry-After'] || headers['x-ratelimit-reset-after']);
+            if (!Number.isFinite(retryAfter) || retryAfter <= 0 || retryAfter > 8) throw err;
+            console.warn('Discord OAuth rate limited; retrying after', retryAfter, 'seconds');
+            await new Promise(resolve => setTimeout(resolve, Math.ceil(retryAfter * 1000) + 250));
+        }
+    }
+}
+
 app.get('/api/discord/callback', async (req, res) => {
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const state = typeof req.query.state === 'string' ? req.query.state : '';
@@ -533,11 +550,11 @@ app.get('/api/discord/callback', async (req, res) => {
         await conn.commit();
         const form = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, grant_type: 'authorization_code', code, redirect_uri: redirectUri });
         oauthStage = 'token_exchange';
-        const tokenResponse = await axios.post('https://discord.com/api/oauth2/token', form.toString(), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 });
+        const tokenResponse = await discordOAuthRequestWithRetry('post', 'https://discord.com/api/oauth2/token', form.toString(), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 });
         const accessToken = tokenResponse.data && tokenResponse.data.access_token;
         if (!accessToken) return fail('oauth_error');
         oauthStage = 'user_identity';
-        const userResponse = await axios.get('https://discord.com/api/users/@me', { headers: { Authorization: 'Bearer ' + accessToken }, timeout: 15000 });
+        const userResponse = await discordOAuthRequestWithRetry('get', 'https://discord.com/api/users/@me', null, { headers: { Authorization: 'Bearer ' + accessToken }, timeout: 15000 });
         const discordUser = userResponse.data || {};
         if (!/^\d{17,20}$/.test(String(discordUser.id || '')) || typeof discordUser.username !== 'string') return fail('oauth_error');
         const [existing] = await pool.execute('SELECT minecraft_username, discord_user_id FROM nightmare_discord_links WHERE LOWER(minecraft_username)=LOWER(?) OR discord_user_id=?', [username, discordUser.id]);
