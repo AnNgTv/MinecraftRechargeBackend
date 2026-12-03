@@ -949,8 +949,11 @@ async function readPaymentLeaderboard(req, res, transactionType) {
         const [rows] = await pool.execute(`SELECT MIN(o.username) AS username,
             SUM(o.amount_vnd) AS total, COUNT(*) AS transactions
             FROM nightmare_payment_orders o
-            INNER JOIN nightmare_game_commands c ON c.id=o.id AND c.status='completed'
-            WHERE o.transaction_type=?${paymentPeriodSql(period)}
+            LEFT JOIN nightmare_game_commands c ON c.id=o.id
+            WHERE o.transaction_type=? AND (
+              (o.transaction_type='recharge' AND o.status='fulfilled') OR
+              (o.transaction_type='donation' AND c.status='completed')
+            )${paymentPeriodSql(period)}
             GROUP BY LOWER(o.username)
             ORDER BY total DESC, username ASC LIMIT 20`, [transactionType]);
         return res.json({ status: 'success', period, data: rows.map(row => ({
