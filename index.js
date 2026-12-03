@@ -477,7 +477,7 @@ app.post('/internal/commands/:id/complete', requirePluginKey, async (req, res) =
 
 // Discord OAuth2 account linking and bot-facing identity endpoints.
 function discordSupportRedirect(status) {
-    const target = new URL(process.env.DISCORD_SUPPORT_PAGE_URL || 'https://anngtv.github.io/nmtcyt.github.io/support/');
+    const target = new URL(process.env.DISCORD_PROFILE_PAGE_URL || 'https://anngtv.github.io/nmtcyt.github.io/profile/');
     target.searchParams.set('discord_link', status);
     return target.toString();
 }
