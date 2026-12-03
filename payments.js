@@ -205,66 +205,6 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand) {
     }
   });
 
-  app.post('/api/wallet/exchange', authenticateToken, async (req, res) => {
-    const amount = Number(req.body?.amount);
-    if (!Number.isSafeInteger(amount) || amount < 1000 || amount % 1000 !== 0) {
-      return res.status(400).json({ status: 'error', message: 'Số tiền đổi phải từ 1.000đ và là bội số của 1.000đ.' });
-    }
-    const points = (amount / 1000) * 10;
-    if (!Number.isSafeInteger(points) || points <= 0) {
-      return res.status(400).json({ status: 'error', message: 'Số xu quy đổi không hợp lệ.' });
-    }
-    let conn;
-    try {
-      await ensureWalletSchema(pool);
-      conn = await pool.getConnection();
-      await conn.beginTransaction();
-      const [players] = await conn.execute(
-        'SELECT username FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) LIMIT 1',
-        [req.user.username]
-      );
-      if (!players.length) {
-        await conn.rollback();
-        return res.status(409).json({ status: 'error', message: 'Hãy vào server Minecraft ít nhất một lần để đồng bộ nhân vật trước khi đổi xu.' });
-      }
-      const [accounts] = await conn.execute(
-        'SELECT balance_vnd FROM nightmare_wallet_accounts WHERE LOWER(username)=LOWER(?) FOR UPDATE',
-        [req.user.username]
-      );
-      const balance = Number(accounts[0]?.balance_vnd || 0);
-      if (balance < amount) {
-        await conn.rollback();
-        return res.status(400).json({ status: 'error', message: 'Số dư ví không đủ.' });
-      }
-      const id = crypto.randomUUID();
-      await conn.execute(
-        'UPDATE nightmare_wallet_accounts SET balance_vnd=balance_vnd-? WHERE LOWER(username)=LOWER(?)',
-        [amount, req.user.username]
-      );
-      await conn.execute(
-        `INSERT INTO nightmare_wallet_transactions
-          (id,username,transaction_type,amount_vnd,points,reference_id,description)
-          VALUES (?,?, 'exchange', ?, ?, ?, ?)`,
-        [crypto.randomUUID(), req.user.username, amount, points, 'exchange:'+id, 'Đổi '+amount+'đ thành '+points+' xu']
-      );
-      await conn.execute(
-        `INSERT INTO nightmare_game_commands (id,username,command_type,amount,status,result_message)
-          VALUES (?,?,'points',?,'approved','Đổi xu từ số dư ví website.')`,
-        [id, req.user.username, points]
-      );
-      await conn.commit();
-      return res.status(201).json({ status: 'success', exchange: {
-        id, amount, points, status: 'processing', remainingBalance: balance - amount
-      }});
-    } catch (err) {
-      if (conn) await conn.rollback();
-      console.error('Wallet exchange failed:', err.code || 'DB_ERROR');
-      return res.status(503).json({ status: 'error', message: 'Không thể đổi xu lúc này. Số dư chưa bị trừ nếu giao dịch chưa được tạo.' });
-    } finally {
-      if (conn) conn.release();
-    }
-  });
-
   app.post('/webhooks/sepay', async (req, res) => {
     if (!validSePayWebhook(req)) return res.status(401).json({ status: 'error', message: 'Invalid webhook signature.' });
     let payload;
