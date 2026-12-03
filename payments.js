@@ -63,6 +63,26 @@ async function ensurePaymentSchema(pool) {
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 }
 
+async function ensureWalletSchema(pool) {
+  await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_wallet_accounts (
+    username VARCHAR(16) NOT NULL PRIMARY KEY,
+    balance_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    total_deposited_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_wallet_transactions (
+    id CHAR(36) PRIMARY KEY,
+    username VARCHAR(16) NOT NULL,
+    transaction_type ENUM('deposit','exchange','refund') NOT NULL,
+    amount_vnd BIGINT UNSIGNED NOT NULL,
+    points BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    reference_id VARCHAR(80) NOT NULL UNIQUE,
+    description VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_nightmare_wallet_user (username, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+}
+
 function validSePayWebhook(req) {
   const secret = process.env.SEPAY_WEBHOOK_SECRET || '';
   const timestamp = req.get('X-SePay-Timestamp') || '';
@@ -163,6 +183,88 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand) {
     }
   });
 
+  app.get('/api/wallet', authenticateToken, async (req, res) => {
+    try {
+      await ensureWalletSchema(pool);
+      const [rows] = await pool.execute(
+        'SELECT balance_vnd AS balance, total_deposited_vnd AS totalDeposited FROM nightmare_wallet_accounts WHERE LOWER(username)=LOWER(?) LIMIT 1',
+        [req.user.username]
+      );
+      const [transactions] = await pool.execute(
+        'SELECT transaction_type AS type, amount_vnd AS amount, points, description, created_at AS date FROM nightmare_wallet_transactions WHERE LOWER(username)=LOWER(?) ORDER BY created_at DESC LIMIT 30',
+        [req.user.username]
+      );
+      const account = rows[0] || { balance: 0, totalDeposited: 0 };
+      return res.json({ status: 'success', wallet: {
+        balance: Number(account.balance), totalDeposited: Number(account.totalDeposited),
+        transactions: transactions.map(t => ({...t, amount:Number(t.amount), points:Number(t.points)}))
+      }});
+    } catch (err) {
+      console.error('Wallet read failed:', err.code || 'DB_ERROR');
+      return res.status(503).json({ status: 'error', message: 'Không đọc được số dư ví.' });
+    }
+  });
+
+  app.post('/api/wallet/exchange', authenticateToken, async (req, res) => {
+    const amount = Number(req.body?.amount);
+    if (!Number.isSafeInteger(amount) || amount < 1000 || amount % 1000 !== 0) {
+      return res.status(400).json({ status: 'error', message: 'Số tiền đổi phải từ 1.000đ và là bội số của 1.000đ.' });
+    }
+    const points = (amount / 1000) * 10;
+    if (!Number.isSafeInteger(points) || points <= 0) {
+      return res.status(400).json({ status: 'error', message: 'Số xu quy đổi không hợp lệ.' });
+    }
+    let conn;
+    try {
+      await ensureWalletSchema(pool);
+      conn = await pool.getConnection();
+      await conn.beginTransaction();
+      const [players] = await conn.execute(
+        'SELECT username FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) LIMIT 1',
+        [req.user.username]
+      );
+      if (!players.length) {
+        await conn.rollback();
+        return res.status(409).json({ status: 'error', message: 'Hãy vào server Minecraft ít nhất một lần để đồng bộ nhân vật trước khi đổi xu.' });
+      }
+      const [accounts] = await conn.execute(
+        'SELECT balance_vnd FROM nightmare_wallet_accounts WHERE LOWER(username)=LOWER(?) FOR UPDATE',
+        [req.user.username]
+      );
+      const balance = Number(accounts[0]?.balance_vnd || 0);
+      if (balance < amount) {
+        await conn.rollback();
+        return res.status(400).json({ status: 'error', message: 'Số dư ví không đủ.' });
+      }
+      const id = crypto.randomUUID();
+      await conn.execute(
+        'UPDATE nightmare_wallet_accounts SET balance_vnd=balance_vnd-? WHERE LOWER(username)=LOWER(?)',
+        [amount, req.user.username]
+      );
+      await conn.execute(
+        `INSERT INTO nightmare_wallet_transactions
+          (id,username,transaction_type,amount_vnd,points,reference_id,description)
+          VALUES (?,?, 'exchange', ?, ?, ?, ?)`,
+        [crypto.randomUUID(), req.user.username, amount, points, 'exchange:'+id, 'Đổi '+amount+'đ thành '+points+' xu']
+      );
+      await conn.execute(
+        `INSERT INTO nightmare_game_commands (id,username,command_type,amount,status,result_message)
+          VALUES (?,?,'points',?,'approved','Đổi xu từ số dư ví website.')`,
+        [id, req.user.username, points]
+      );
+      await conn.commit();
+      return res.status(201).json({ status: 'success', exchange: {
+        id, amount, points, status: 'processing', remainingBalance: balance - amount
+      }});
+    } catch (err) {
+      if (conn) await conn.rollback();
+      console.error('Wallet exchange failed:', err.code || 'DB_ERROR');
+      return res.status(503).json({ status: 'error', message: 'Không thể đổi xu lúc này. Số dư chưa bị trừ nếu giao dịch chưa được tạo.' });
+    } finally {
+      if (conn) conn.release();
+    }
+  });
+
   app.post('/webhooks/sepay', async (req, res) => {
     if (!validSePayWebhook(req)) return res.status(401).json({ status: 'error', message: 'Invalid webhook signature.' });
     let payload;
@@ -197,7 +299,7 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand) {
         return res.status(200).json({ success: true, status: 'success', matched: false });
       }
 
-      const [orders] = await conn.execute(`SELECT id,username,amount_vnd,total_points,status,(expires_at > NOW()) AS not_expired
+      const [orders] = await conn.execute(`SELECT id,username,transaction_type,amount_vnd,total_points,status,(expires_at > NOW()) AS not_expired
         FROM nightmare_payment_orders WHERE payment_code=? FOR UPDATE`, [paymentCode]);
       if (!orders.length) {
         await conn.execute("UPDATE nightmare_payment_events SET status='unmatched' WHERE transaction_id=?", [transactionId]);
@@ -220,11 +322,24 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand) {
       const [paid] = await conn.execute(`UPDATE nightmare_payment_orders SET status='paid',paid_at=NOW()
         WHERE id=? AND status='pending' AND amount_vnd=?`, [order.id, amount]);
       if (paid.affectedRows) {
-        // Reuse the existing plugin approval/claim/complete queue; no direct RCON retry risk.
-        await conn.execute(`INSERT INTO nightmare_game_commands
-          (id,username,command_type,amount,status,result_message)
-          VALUES (?,?,'points',?,'approved','Thanh toán SePay đã xác minh.')`,
-          [order.id, order.username, Number(order.total_points)]);
+        if (order.transaction_type === 'recharge') {
+          await conn.execute(`INSERT INTO nightmare_wallet_accounts (username,balance_vnd,total_deposited_vnd)
+            VALUES (?,?,?) ON DUPLICATE KEY UPDATE
+            balance_vnd=balance_vnd+VALUES(balance_vnd),
+            total_deposited_vnd=total_deposited_vnd+VALUES(total_deposited_vnd)`,
+            [order.username, amount, amount]);
+          await conn.execute(`INSERT INTO nightmare_wallet_transactions
+            (id,username,transaction_type,amount_vnd,points,reference_id,description)
+            VALUES (?,?, 'deposit', ?, 0, ?, 'Nạp tiền qua SePay')`,
+            [crypto.randomUUID(), order.username, amount, 'deposit:'+order.id]);
+          await conn.execute("UPDATE nightmare_payment_orders SET status='fulfilled' WHERE id=?", [order.id]);
+        } else {
+          // Donations retain the existing direct-to-game points flow.
+          await conn.execute(`INSERT INTO nightmare_game_commands
+            (id,username,command_type,amount,status,result_message)
+            VALUES (?,?,'points',?,'approved','Ủng hộ qua SePay đã xác minh.')`,
+            [order.id, order.username, Number(order.total_points)]);
+        }
         await conn.execute("UPDATE nightmare_payment_events SET status='paid',order_id=? WHERE transaction_id=?", [order.id, transactionId]);
       }
       await conn.commit();
@@ -238,7 +353,7 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand) {
     }
   });
 
-  return ensurePaymentSchema(pool);
+  return Promise.all([ensurePaymentSchema(pool), ensureWalletSchema(pool)]);
 }
 
 module.exports = { registerPayments, ensurePaymentSchema };
