@@ -995,6 +995,9 @@ app.get('/api/health', async (req, res) => {
 
 ensureSyncSchema().then(() => console.log('Minecraft sync schema ready')).catch(err => console.error('Minecraft sync schema unavailable:', err.code || 'DB_ERROR'));
 ensureDiscordSchema().then(() => console.log('Discord link schema ready')).catch(err => console.error('Discord link schema unavailable:', err.code || 'DB_ERROR'));
+const { registerNews } = require('./news');
+registerNews(app, pool, authenticateToken);
+
 const { registerPayments } = require('./payments');
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
     .then(() => console.log('Payment order schema ready'))
