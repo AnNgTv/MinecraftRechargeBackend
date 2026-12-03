@@ -21,7 +21,7 @@ function newsAccess(username) {
     return null;
 }
 async function ensureNewsSchema(pool) {
-    await pool.query(\`CREATE TABLE IF NOT EXISTS nightmare_news_articles (
+    await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_news_articles (
         id CHAR(36) PRIMARY KEY,
         slug VARCHAR(100) NOT NULL UNIQUE,
         category ENUM('server-update','community') NOT NULL,
@@ -36,7 +36,7 @@ async function ensureNewsSchema(pool) {
         published_at TIMESTAMP NULL,
         INDEX idx_news_public (status, category, published_at),
         INDEX idx_news_author (author_username, updated_at)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\`);
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 }
 function registerNews(app, pool, authenticateToken) {
     const ready = ensureNewsSchema(pool).catch(err => {
@@ -52,11 +52,11 @@ function registerNews(app, pool, authenticateToken) {
             let where = "status='published'";
             if (category) { where += ' AND category=?'; params.push(category); }
             const [rows] = await pool.execute(
-                \`SELECT id, slug, category, title, excerpt, cover_image AS coverImage,
+                `SELECT id, slug, category, title, excerpt, cover_image AS coverImage,
                         author_username AS author, created_at AS createdAt, updated_at AS updatedAt,
                         published_at AS publishedAt
                  FROM nightmare_news_articles WHERE \${where}
-                 ORDER BY COALESCE(published_at, created_at) DESC LIMIT 100\`, params
+                 ORDER BY COALESCE(published_at, created_at) DESC LIMIT 100`, params
             );
             return res.json({ status: 'success', articles: rows });
         } catch (err) {
@@ -68,10 +68,10 @@ function registerNews(app, pool, authenticateToken) {
         try {
             await ready;
             const [rows] = await pool.execute(
-                \`SELECT id, slug, category, title, excerpt, content, cover_image AS coverImage,
+                `SELECT id, slug, category, title, excerpt, content, cover_image AS coverImage,
                         author_username AS author, created_at AS createdAt, updated_at AS updatedAt,
                         published_at AS publishedAt
-                 FROM nightmare_news_articles WHERE slug=? AND status='published' LIMIT 1\`,
+                 FROM nightmare_news_articles WHERE slug=? AND status='published' LIMIT 1`,
                 [String(req.params.slug || '').slice(0, 100)]
             );
             if (!rows.length) return res.status(404).json({ status: 'error', message: 'Không tìm thấy bài viết.' });
@@ -91,12 +91,12 @@ function registerNews(app, pool, authenticateToken) {
         try {
             await ready;
             const [rows] = role === 'owner'
-                ? await pool.execute(\`SELECT id, slug, category, title, excerpt, status, author_username AS author,
+                ? await pool.execute(`SELECT id, slug, category, title, excerpt, status, author_username AS author,
                     created_at AS createdAt, updated_at AS updatedAt, published_at AS publishedAt
-                    FROM nightmare_news_articles ORDER BY updated_at DESC LIMIT 200\`)
-                : await pool.execute(\`SELECT id, slug, category, title, excerpt, status, author_username AS author,
+                    FROM nightmare_news_articles ORDER BY updated_at DESC LIMIT 200`)
+                : await pool.execute(`SELECT id, slug, category, title, excerpt, status, author_username AS author,
                     created_at AS createdAt, updated_at AS updatedAt, published_at AS publishedAt
-                    FROM nightmare_news_articles WHERE LOWER(author_username)=LOWER(?) ORDER BY updated_at DESC LIMIT 100\`,
+                    FROM nightmare_news_articles WHERE LOWER(author_username)=LOWER(?) ORDER BY updated_at DESC LIMIT 100`,
                     [req.user.username]);
             return res.json({ status: 'success', articles: rows });
         } catch (err) {
@@ -139,9 +139,9 @@ function registerNews(app, pool, authenticateToken) {
             await ready;
             const id = crypto.randomUUID();
             const slug = slugify(title);
-            await pool.execute(\`INSERT INTO nightmare_news_articles
+            await pool.execute(`INSERT INTO nightmare_news_articles
                 (id, slug, category, title, excerpt, content, cover_image, status, author_username, published_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, \${status === 'published' ? 'NOW()' : 'NULL'})\`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, \${status === 'published' ? 'NOW()' : 'NULL'})`,
                 [id, slug, category, title, excerpt, content, coverImage || null, status, req.user.username]);
             return res.status(201).json({ status: 'success', id, slug });
         } catch (err) {
@@ -165,11 +165,11 @@ function registerNews(app, pool, authenticateToken) {
         try {
             await ready;
             const sql = role === 'owner'
-                ? \`UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?, updated_at=NOW(),
-                   published_at=CASE WHEN ?='published' THEN COALESCE(published_at, NOW()) ELSE NULL END WHERE id=?\`
-                : \`UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?, updated_at=NOW(),
+                ? `UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?, updated_at=NOW(),
+                   published_at=CASE WHEN ?='published' THEN COALESCE(published_at, NOW()) ELSE NULL END WHERE id=?`
+                : `UPDATE nightmare_news_articles SET category=?, title=?, excerpt=?, content=?, cover_image=?, status=?, updated_at=NOW(),
                    published_at=CASE WHEN ?='published' THEN COALESCE(published_at, NOW()) ELSE NULL END
-                   WHERE id=? AND LOWER(author_username)=LOWER(?)\`;
+                   WHERE id=? AND LOWER(author_username)=LOWER(?)`;
             const params = [category, title, excerpt, content, coverImage || null, status, status, req.params.id];
             if (role !== 'owner') params.push(req.user.username);
             const [result] = await pool.execute(sql, params);
