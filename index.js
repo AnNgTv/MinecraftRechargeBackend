@@ -166,6 +166,23 @@ const authenticateToken = (req, res, next) => {
     });
 };
 
+// Central website owner identity. Owner usernames are configured only on the server.
+function configuredUsernames(...keys) {
+    return [...new Set(keys.flatMap(key => String(process.env[key] || '')
+        .split(',').map(value => value.trim().toLowerCase()).filter(Boolean)))];
+}
+function isWebsiteOwner(username) {
+    return configuredUsernames('OWNER_USERNAMES', 'NEWS_OWNER_USERNAMES')
+        .includes(String(username || '').trim().toLowerCase());
+}
+function requireWebsiteOwner(req, res, next) {
+    if (!req.user?.username || !isWebsiteOwner(req.user.username)) {
+        return res.status(403).json({ status: 'error', message: 'Chỉ Owner NIGHTMARE TCYT mới được thực hiện thao tác này.' });
+    }
+    next();
+}
+
+
 // Hàm lưu lịch sử nạp (Local JSON)
 function saveRechargeLocal(username, amount) {
     const data = JSON.parse(fs.readFileSync(DATABASE_FILE));
@@ -693,6 +710,11 @@ app.post('/api/auth/login', async (req, res) => {
     }
 });
 
+app.get('/api/admin/access', authenticateToken, (req, res) => {
+    const owner = isWebsiteOwner(req.user.username);
+    return res.json({ status: 'success', owner, role: owner ? 'owner' : 'player', username: req.user.username });
+});
+
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
     const username = req.user.username;
     try {
@@ -706,6 +728,8 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
         const snapshot = rows[0];
         return res.json({ status: 'success', user: {
             username,
+            role: isWebsiteOwner(username) ? 'owner' : 'player',
+            isOwner: isWebsiteOwner(username),
             rank: snapshot ? snapshot.rank_name : null,
             points: snapshot ? String(snapshot.points) : null,
             balance: snapshot ? Number(snapshot.balance) : null,
