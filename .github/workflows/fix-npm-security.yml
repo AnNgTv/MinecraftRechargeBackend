@@ -1,0 +1,46 @@
+name: Fix npm security advisories
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/fix-npm-security.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: fix-npm-security
+  cancel-in-progress: false
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Apply compatible security fixes
+        run: npm audit fix --ignore-scripts --no-fund
+      - name: Verify clean install
+        run: npm ci --ignore-scripts --no-fund
+      - name: Require no moderate-or-higher advisories
+        run: npm audit --audit-level=moderate
+      - name: Check backend JavaScript syntax
+        run: |
+          node --check index.js
+          node --check discord-bot.js
+      - name: Commit lockfile fixes
+        run: |
+          if git diff --quiet -- package-lock.json package.json; then
+            echo "No dependency changes were needed."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json package.json
+          git commit -m "Fix vulnerable npm dependencies"
+          git push origin HEAD:master
