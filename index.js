@@ -946,15 +946,20 @@ app.get('/api/player/:username', async (req, res) => {
             'SELECT username, rank_name, points, balance, synced_at FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1',
             [username]
         );
-        const data = JSON.parse(fs.readFileSync(DATABASE_FILE, 'utf8'));
-        const recharge = data.find(item => item.username.toLowerCase() === username.toLowerCase());
+        const [[recharge]] = await pool.execute(`SELECT COALESCE(SUM(
+            CASE WHEN (o.transaction_type='recharge' AND o.status='fulfilled')
+                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
+            THEN o.amount_vnd ELSE 0 END
+        ),0) AS total FROM nightmare_payment_orders o
+        LEFT JOIN nightmare_game_commands c ON c.id=o.id
+        WHERE LOWER(o.username)=LOWER(?)`, [username]);
         const snapshot = rows[0];
         return res.json({ status: 'success', data: {
             username, rank: snapshot?.rank_name ?? null,
             points: snapshot ? String(snapshot.points) : null,
             balance: snapshot ? Number(snapshot.balance) : null,
             syncedAt: snapshot?.synced_at ?? null,
-            gameConnected: Boolean(snapshot), totalRecharge: recharge?.total ?? 0
+            gameConnected: Boolean(snapshot), totalRecharge: Number(recharge?.total || 0)
         }});
     } catch (err) {
         console.error('Player lookup failed:', err.code || 'DB_ERROR');
@@ -1010,9 +1015,20 @@ app.get('/api/top-recharge', (req, res) => readPaymentLeaderboard(req, res, 'rec
 app.get('/api/top-donation', (req, res) => readPaymentLeaderboard(req, res, 'donation'));
 
 // Giữ API cũ để không làm hỏng những trang cũ chưa chuyển đổi.
-app.get('/api/recent-recharge', (req, res) => {
-    const history = JSON.parse(fs.readFileSync(HISTORY_FILE));
-    res.json(history.slice(0, 5));
+app.get('/api/recent-recharge', async (req, res) => {
+    try {
+        const [rows] = await pool.query(`SELECT o.username, o.amount_vnd AS amount,
+            COALESCE(c.completed_at, o.fulfilled_at, o.created_at) AS date
+            FROM nightmare_payment_orders o
+            LEFT JOIN nightmare_game_commands c ON c.id=o.id
+            WHERE (o.transaction_type='recharge' AND o.status='fulfilled')
+               OR (o.transaction_type IN ('server','donation') AND c.status='completed')
+            ORDER BY date DESC LIMIT 5`);
+        return res.json(rows.map(row => ({ ...row, amount: Number(row.amount) })));
+    } catch (err) {
+        console.error('Recent recharge read failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Lịch sử nạp gần đây chưa khả dụng.' });
+    }
 });
 
 // Health check: reports database availability without exposing connection details.
