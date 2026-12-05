@@ -1,0 +1,40 @@
+name: Dependency security audit
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/dependency-audit.yml'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-fund
+      - name: Report vulnerable dependency paths
+        shell: bash
+        run: |
+          npm audit --json > audit.json || true
+          node -e "
+            const a=require('./audit.json');
+            console.log('AUDIT SUMMARY', JSON.stringify(a.metadata?.vulnerabilities || {}, null, 2));
+            for (const [name, item] of Object.entries(a.vulnerabilities || {})) {
+              console.log(JSON.stringify({
+                name,
+                severity:item.severity,
+                direct:item.isDirect,
+                range:item.range,
+                fixAvailable:item.fixAvailable,
+                via:item.via.map(v => typeof v === 'string' ? v : ({name:v.name,title:v.title,url:v.url,range:v.range,fixAvailable:v.fixAvailable}))
+              }));
+            }
+          "
