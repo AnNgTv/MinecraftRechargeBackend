@@ -78,10 +78,14 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner) {
   });
 
   app.get('/api/admin/revenue', ...guard, async (req,res) => {
+    const p=pageParams(req),q=searchTerm(req);
+    const where=q?'WHERE username LIKE ? OR reference_id LIKE ? OR recipient_bank LIKE ? OR recipient_name LIKE ?':'';
+    const params=q?['%'+q+'%','%'+q+'%','%'+q+'%','%'+q+'%']:[];
     try {
       const [[t]]=await pool.query("SELECT COALESCE(SUM(CASE WHEN status='recognized' THEN amount_vnd ELSE 0 END),0) AS recognizedVnd,COALESCE(SUM(CASE WHEN status='pending' THEN amount_vnd ELSE 0 END),0) AS pendingVnd,COALESCE(SUM(CASE WHEN status='refunded' THEN amount_vnd ELSE 0 END),0) AS refundedVnd,COUNT(*) AS exchangeCount FROM nightmare_owner_revenue");
-      const [rows]=await pool.query('SELECT username,reference_id AS referenceId,amount_vnd AS amountVnd,points,recipient_bank AS recipientBank,recipient_name AS recipientName,status,created_at AS createdAt FROM nightmare_owner_revenue ORDER BY created_at DESC LIMIT 100');
-      return res.json({status:'success',totals:{recognizedVnd:Number(t.recognizedVnd||0),pendingVnd:Number(t.pendingVnd||0),refundedVnd:Number(t.refundedVnd||0),exchangeCount:Number(t.exchangeCount||0)},transactions:rows.map(x=>({...x,amountVnd:Number(x.amountVnd),points:String(x.points)}))});
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_owner_revenue '+where,params);
+      const [rows]=await pool.execute('SELECT username,reference_id AS referenceId,amount_vnd AS amountVnd,points,recipient_bank AS recipientBank,recipient_name AS recipientName,status,created_at AS createdAt FROM nightmare_owner_revenue '+where+' ORDER BY created_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),totals:{recognizedVnd:Number(t.recognizedVnd||0),pendingVnd:Number(t.pendingVnd||0),refundedVnd:Number(t.refundedVnd||0),exchangeCount:Number(t.exchangeCount||0)},transactions:rows.map(x=>({...x,amountVnd:Number(x.amountVnd),points:String(x.points)}))});
     } catch(err) { console.error('[Admin] Revenue failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được sổ doanh thu.'}); }
   });
 }
