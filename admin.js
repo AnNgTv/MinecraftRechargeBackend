@@ -1,0 +1,88 @@
+'use strict';
+function pageParams(req) {
+  const page = Math.max(1, Math.min(100000, Number.parseInt(req.query.page, 10) || 1));
+  const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 25));
+  return { page, limit, offset: (page - 1) * limit };
+}
+function searchTerm(req) { return String(req.query.q || '').trim().slice(0, 32); }
+function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner) {
+  const guard = [authenticateToken, requireWebsiteOwner];
+
+  app.get('/api/admin/overview', ...guard, async (req, res) => {
+    try {
+      const [[members]] = await pool.query('SELECT COUNT(*) AS total FROM authme');
+      const [[synced]] = await pool.query('SELECT COUNT(DISTINCT username) AS total FROM nightmare_player_sync');
+      const [[payments]] = await pool.query("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN status IN ('paid','fulfilled') THEN amount_vnd ELSE 0 END),0) AS paidVnd, SUM(status='pending') AS pending FROM nightmare_payment_orders");
+      const [[wallets]] = await pool.query('SELECT COUNT(*) AS total, COALESCE(SUM(balance_vnd),0) AS balanceVnd FROM nightmare_wallet_accounts');
+      const [[commands]] = await pool.query("SELECT COUNT(*) AS total, SUM(status='pending') AS pending FROM nightmare_game_commands");
+      const [[discord]] = await pool.query('SELECT COUNT(*) AS total FROM nightmare_discord_links');
+      return res.json({ status:'success', overview:{
+        members:Number(members.total||0), syncedPlayers:Number(synced.total||0),
+        paymentOrders:Number(payments.total||0), paidVnd:Number(payments.paidVnd||0), pendingPayments:Number(payments.pending||0),
+        walletAccounts:Number(wallets.total||0), walletBalanceVnd:Number(wallets.balanceVnd||0),
+        gameRequests:Number(commands.total||0), pendingGameRequests:Number(commands.pending||0), discordLinks:Number(discord.total||0)
+      }});
+    } catch(err) { console.error('[Admin] Overview failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được tổng quan quản trị.'}); }
+  });
+
+  app.get('/api/admin/members', ...guard, async (req,res) => {
+    const p=pageParams(req), q=searchTerm(req), where=q?'WHERE a.username LIKE ? OR a.realname LIKE ?':'', params=q?['%'+q+'%','%'+q+'%']:[];
+    try {
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM authme a '+where,params);
+      const sql='SELECT a.username,a.realname,a.regdate,s.rank_name AS rank,s.points,s.balance,s.synced_at AS syncedAt,d.discord_username AS discordUsername,d.discord_global_name AS discordGlobalName,d.linked_at AS discordLinkedAt FROM authme a LEFT JOIN (SELECT p1.username,p1.rank_name,p1.points,p1.balance,p1.synced_at FROM nightmare_player_sync p1 INNER JOIN (SELECT LOWER(username) AS uname,MAX(synced_at) AS latest FROM nightmare_player_sync GROUP BY LOWER(username)) p2 ON LOWER(p1.username)=p2.uname AND p1.synced_at=p2.latest) s ON LOWER(s.username)=LOWER(a.username) LEFT JOIN nightmare_discord_links d ON LOWER(d.minecraft_username)=LOWER(a.username) '+where+' ORDER BY a.regdate DESC LIMIT ? OFFSET ?';
+      const [rows]=await pool.execute(sql,[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),members:rows.map(x=>({username:x.username,realname:x.realname,registeredAt:x.regdate,rank:x.rank||null,points:x.points==null?null:String(x.points),balance:x.balance==null?null:Number(x.balance),syncedAt:x.syncedAt||null,discord:x.discordUsername?{username:x.discordUsername,globalName:x.discordGlobalName,linkedAt:x.discordLinkedAt}:null}))});
+    } catch(err) { console.error('[Admin] Members failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được danh sách thành viên.'}); }
+  });
+
+  app.get('/api/admin/payments', ...guard, async (req,res) => {
+    const p=pageParams(req),q=searchTerm(req),state=String(req.query.status||'').trim(),allowed=['pending','paid','fulfilled','needs_review','expired'];
+    if(state&&!allowed.includes(state)) return res.status(400).json({status:'error',message:'Trạng thái thanh toán không hợp lệ.'});
+    const conditions=[],params=[]; if(state){conditions.push('o.status=?');params.push(state);} if(q){conditions.push('(o.username LIKE ? OR o.payment_code LIKE ? OR o.id LIKE ?)');params.push('%'+q+'%','%'+q+'%','%'+q+'%');}
+    const where=conditions.length?'WHERE '+conditions.join(' AND '):'';
+    try {
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_payment_orders o '+where,params);
+      const [rows]=await pool.execute('SELECT o.id,o.payment_code AS paymentCode,o.username,o.transaction_type AS type,o.amount_vnd AS amountVnd,o.total_points AS totalPoints,o.status,o.created_at AS createdAt,o.paid_at AS paidAt,o.fulfilled_at AS fulfilledAt,c.status AS gameStatus FROM nightmare_payment_orders o LEFT JOIN nightmare_game_commands c ON c.id=o.id '+where+' ORDER BY o.created_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),orders:rows.map(x=>({...x,amountVnd:Number(x.amountVnd),totalPoints:String(x.totalPoints)}))});
+    } catch(err) { console.error('[Admin] Payments failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được đơn thanh toán.'}); }
+  });
+
+  app.get('/api/admin/game-requests', ...guard, async (req,res) => {
+    const p=pageParams(req),q=searchTerm(req),state=String(req.query.status||'').trim(),allowed=['pending','approved','rejected','processing','completed','failed'];
+    if(state&&!allowed.includes(state)) return res.status(400).json({status:'error',message:'Trạng thái yêu cầu không hợp lệ.'});
+    const conditions=[],params=[]; if(state){conditions.push('status=?');params.push(state);} if(q){conditions.push('(username LIKE ? OR id LIKE ?)');params.push('%'+q+'%','%'+q+'%');}
+    const where=conditions.length?'WHERE '+conditions.join(' AND '):'';
+    try {
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_game_commands '+where,params);
+      const [rows]=await pool.execute('SELECT id,username,command_type AS type,amount,status,result_message AS message,created_at AS createdAt,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt,completed_at AS completedAt FROM nightmare_game_commands '+where+' ORDER BY created_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),requests:rows});
+    } catch(err) { console.error('[Admin] Game requests failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được yêu cầu trong game.'}); }
+  });
+
+  app.get('/api/admin/discord-links', ...guard, async (req,res) => {
+    const p=pageParams(req),q=searchTerm(req),where=q?'WHERE minecraft_username LIKE ? OR discord_username LIKE ? OR discord_user_id LIKE ?':'',params=q?['%'+q+'%','%'+q+'%','%'+q+'%']:[];
+    try {
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_discord_links '+where,params);
+      const [rows]=await pool.execute('SELECT minecraft_username AS minecraftUsername,discord_user_id AS discordUserId,discord_username AS discordUsername,discord_global_name AS discordGlobalName,linked_at AS linkedAt FROM nightmare_discord_links '+where+' ORDER BY linked_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),links:rows});
+    } catch(err) { console.error('[Admin] Discord links failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được liên kết Discord.'}); }
+  });
+
+  app.get('/api/admin/wallet-transactions', ...guard, async (req,res) => {
+    const p=pageParams(req),q=searchTerm(req),where=q?'WHERE username LIKE ? OR reference_id LIKE ?':'',params=q?['%'+q+'%','%'+q+'%']:[];
+    try {
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_wallet_transactions '+where,params);
+      const [rows]=await pool.execute('SELECT id,username,transaction_type AS type,amount_vnd AS amountVnd,points,reference_id AS referenceId,description,created_at AS createdAt FROM nightmare_wallet_transactions '+where+' ORDER BY created_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),transactions:rows.map(x=>({...x,amountVnd:Number(x.amountVnd),points:String(x.points)}))});
+    } catch(err) { console.error('[Admin] Wallet transactions failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được lịch sử ví.'}); }
+  });
+
+  app.get('/api/admin/revenue', ...guard, async (req,res) => {
+    try {
+      const [[t]]=await pool.query("SELECT COALESCE(SUM(CASE WHEN status='recognized' THEN amount_vnd ELSE 0 END),0) AS recognizedVnd,COALESCE(SUM(CASE WHEN status='pending' THEN amount_vnd ELSE 0 END),0) AS pendingVnd,COALESCE(SUM(CASE WHEN status='refunded' THEN amount_vnd ELSE 0 END),0) AS refundedVnd,COUNT(*) AS exchangeCount FROM nightmare_owner_revenue");
+      const [rows]=await pool.query('SELECT username,reference_id AS referenceId,amount_vnd AS amountVnd,points,recipient_bank AS recipientBank,recipient_name AS recipientName,status,created_at AS createdAt FROM nightmare_owner_revenue ORDER BY created_at DESC LIMIT 100');
+      return res.json({status:'success',totals:{recognizedVnd:Number(t.recognizedVnd||0),pendingVnd:Number(t.pendingVnd||0),refundedVnd:Number(t.refundedVnd||0),exchangeCount:Number(t.exchangeCount||0)},transactions:rows.map(x=>({...x,amountVnd:Number(x.amountVnd),points:String(x.points)}))});
+    } catch(err) { console.error('[Admin] Revenue failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được sổ doanh thu.'}); }
+  });
+}
+module.exports={registerAdmin};
