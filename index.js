@@ -728,6 +728,23 @@ app.get('/api/admin/access', authenticateToken, (req, res) => {
     return res.json({ status: 'success', owner, role: owner ? 'owner' : 'player', username: req.user.username });
 });
 
+async function getTotalRecharge(username) {
+    let legacyTotal = 0;
+    try {
+        const data = JSON.parse(fs.readFileSync(DATABASE_FILE, 'utf8'));
+        const entry = data.find(item => String(item.username || '').toLowerCase() === String(username).toLowerCase());
+        legacyTotal = Number(entry?.total || 0);
+    } catch (_) {}
+    const [[row]] = await pool.execute(`SELECT COALESCE(SUM(
+        CASE WHEN (o.transaction_type='recharge' AND o.status='fulfilled')
+            OR (o.transaction_type IN ('server','donation') AND c.status='completed')
+        THEN o.amount_vnd ELSE 0 END
+    ),0) AS total FROM nightmare_payment_orders o
+    LEFT JOIN nightmare_game_commands c ON c.id=o.id
+    WHERE LOWER(o.username)=LOWER(?)`, [username]);
+    return legacyTotal + Number(row?.total || 0);
+}
+
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
     const username = req.user.username;
     try {
@@ -736,8 +753,7 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
             'SELECT username, rank_name, points, balance, synced_at FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1',
             [username]
         );
-        const data = JSON.parse(fs.readFileSync(DATABASE_FILE, 'utf8'));
-        const recharge = data.find(item => item.username.toLowerCase() === username.toLowerCase());
+        const totalRecharge = await getTotalRecharge(username);
         const snapshot = rows[0];
         return res.json({ status: 'success', user: {
             username,
@@ -747,7 +763,7 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
             points: snapshot ? String(snapshot.points) : null,
             balance: snapshot ? Number(snapshot.balance) : null,
             syncedAt: snapshot ? snapshot.synced_at : null,
-            totalRecharge: recharge ? recharge.total : 0,
+            totalRecharge,
             gameConnected: Boolean(snapshot)
         }});
     } catch (err) {
@@ -946,20 +962,14 @@ app.get('/api/player/:username', async (req, res) => {
             'SELECT username, rank_name, points, balance, synced_at FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1',
             [username]
         );
-        const [[recharge]] = await pool.execute(`SELECT COALESCE(SUM(
-            CASE WHEN (o.transaction_type='recharge' AND o.status='fulfilled')
-                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
-            THEN o.amount_vnd ELSE 0 END
-        ),0) AS total FROM nightmare_payment_orders o
-        LEFT JOIN nightmare_game_commands c ON c.id=o.id
-        WHERE LOWER(o.username)=LOWER(?)`, [username]);
+        const totalRecharge = await getTotalRecharge(username);
         const snapshot = rows[0];
         return res.json({ status: 'success', data: {
             username, rank: snapshot?.rank_name ?? null,
             points: snapshot ? String(snapshot.points) : null,
             balance: snapshot ? Number(snapshot.balance) : null,
             syncedAt: snapshot?.synced_at ?? null,
-            gameConnected: Boolean(snapshot), totalRecharge: Number(recharge?.total || 0)
+            gameConnected: Boolean(snapshot), totalRecharge
         }});
     } catch (err) {
         console.error('Player lookup failed:', err.code || 'DB_ERROR');
@@ -1017,14 +1027,24 @@ app.get('/api/top-donation', (req, res) => readPaymentLeaderboard(req, res, 'don
 // Giữ API cũ để không làm hỏng những trang cũ chưa chuyển đổi.
 app.get('/api/recent-recharge', async (req, res) => {
     try {
+        let legacyHistory = [];
+        try {
+            const stored = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
+            if (Array.isArray(stored)) legacyHistory = stored;
+        } catch (_) {}
         const [rows] = await pool.query(`SELECT o.username, o.amount_vnd AS amount,
             COALESCE(c.completed_at, o.fulfilled_at, o.created_at) AS date
             FROM nightmare_payment_orders o
             LEFT JOIN nightmare_game_commands c ON c.id=o.id
             WHERE (o.transaction_type='recharge' AND o.status='fulfilled')
                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
-            ORDER BY date DESC LIMIT 5`);
-        return res.json(rows.map(row => ({ ...row, amount: Number(row.amount) })));
+            ORDER BY date DESC LIMIT 20`);
+        const combined = [...legacyHistory, ...rows].map(row => ({
+            username: String(row.username || 'Người chơi'),
+            amount: Number(row.amount || 0),
+            date: row.date || row.createdAt || null
+        })).sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+        return res.json(combined.slice(0, 5));
     } catch (err) {
         console.error('Recent recharge read failed:', err.code || 'DB_ERROR');
         return res.status(503).json({ status: 'error', message: 'Lịch sử nạp gần đây chưa khả dụng.' });
