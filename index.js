@@ -1022,6 +1022,9 @@ ensureDiscordSchema().then(() => console.log('Discord link schema ready')).catch
 const { registerNews } = require('./news');
 registerNews(app, pool, authenticateToken);
 
+const { registerAdmin } = require('./admin');
+registerAdmin(app, pool, authenticateToken, requireWebsiteOwner);
+
 const { registerPayments } = require('./payments');
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
     .then(() => console.log('Payment order schema ready'))
