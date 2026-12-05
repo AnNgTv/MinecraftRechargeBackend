@@ -1,13 +1,14 @@
 name: Check Minecraft Recharge Backend
+
 on:
   push:
     paths:
-      - 'index.js'
-      - 'payments.js'
+      - '**/*.js'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/check-backend.yml'
   workflow_dispatch:
+
 jobs:
   syntax:
     runs-on: ubuntu-latest
@@ -17,8 +18,14 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm install --no-audit --no-fund
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check backend JavaScript syntax
         run: |
           node --check index.js
+          node --check admin.js
           node --check payments.js
+          node --check news.js
+          node --check discord-bot.js
+          node --check simulate-recharge.js
+          node --check start-system.js
