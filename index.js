@@ -14,7 +14,17 @@ const mysql = require('mysql2/promise');
 const crypto = require('crypto');
 
 const app = express();
-app.use(cors());
+const allowedOrigins = new Set(
+    String(process.env.CORS_ALLOWED_ORIGINS || 'https://anngtv.github.io')
+        .split(',').map(origin => origin.trim()).filter(Boolean)
+);
+app.use(cors({
+    origin(origin, callback) {
+        // Non-browser clients (Minecraft plugin, server-to-server requests) have no Origin.
+        if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+        return callback(null, false);
+    }
+}));
 app.use(bodyParser.json({ verify: (req, res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
 app.use(bodyParser.urlencoded({ extended: true }));
 
@@ -22,7 +32,10 @@ const PORT = process.env.PORT || 3000;
 const DATABASE_FILE = path.join(__dirname, 'recharges.json');
 const HISTORY_FILE = path.join(__dirname, 'history.json');
 const RECHARGE_TX_FILE = path.join(__dirname, 'recharge-transactions.json');
-const JWT_SECRET = process.env.JWT_SECRET || 'nightmare_secret_key_2026';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+    throw new Error('JWT_SECRET is required. Configure it in the production environment.');
+}
 
 // Cấu hình MySQL (AuthMe)
 const dbConfig = {
