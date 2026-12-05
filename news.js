@@ -55,7 +55,7 @@ function registerNews(app, pool, authenticateToken) {
                 `SELECT id, slug, category, title, excerpt, cover_image AS coverImage,
                         author_username AS author, created_at AS createdAt, updated_at AS updatedAt,
                         published_at AS publishedAt
-                 FROM nightmare_news_articles WHERE \${where}
+                 FROM nightmare_news_articles WHERE ${where}
                  ORDER BY COALESCE(published_at, created_at) DESC LIMIT 100`, params
             );
             return res.json({ status: 'success', articles: rows });
@@ -141,7 +141,7 @@ function registerNews(app, pool, authenticateToken) {
             const slug = slugify(title);
             await pool.execute(`INSERT INTO nightmare_news_articles
                 (id, slug, category, title, excerpt, content, cover_image, status, author_username, published_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, \${status === 'published' ? 'NOW()' : 'NULL'})`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${status === 'published' ? 'NOW()' : 'NULL'})`,
                 [id, slug, category, title, excerpt, content, coverImage || null, status, req.user.username]);
             return res.status(201).json({ status: 'success', id, slug });
         } catch (err) {
