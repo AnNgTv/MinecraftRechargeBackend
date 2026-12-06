@@ -161,10 +161,62 @@ function hashAuthMePassword(password) {
     return `$SHA$${salt}$${hash}`;
 }
 
-// Khởi tạo file dữ liệu nếu chưa có
-if (!fs.existsSync(DATABASE_FILE)) fs.writeFileSync(DATABASE_FILE, JSON.stringify([]));
-if (!fs.existsSync(HISTORY_FILE)) fs.writeFileSync(HISTORY_FILE, JSON.stringify([]));
-if (!fs.existsSync(RECHARGE_TX_FILE)) fs.writeFileSync(RECHARGE_TX_FILE, JSON.stringify({}));
+// Card recharge state is stored in MySQL. Legacy JSON is imported idempotently on startup.
+let cardRechargeSchemaPromise;
+function toMysqlDate(value) {
+    const date = value ? new Date(value) : new Date();
+    return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 19).replace('T', ' ');
+}
+async function ensureCardRechargeSchema() {
+    if (!cardRechargeSchemaPromise) {
+        cardRechargeSchemaPromise = (async () => {
+            await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_card_recharges (
+                request_id VARCHAR(100) PRIMARY KEY,
+                username VARCHAR(16) NOT NULL,
+                telco VARCHAR(24) NOT NULL,
+                requested_value BIGINT UNSIGNED NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                source ENUM('live','legacy') NOT NULL DEFAULT 'live',
+                code_hash CHAR(64) NULL,
+                serial_hash CHAR(64) NULL,
+                provider_response_status VARCHAR(32) NULL,
+                provider_status VARCHAR(32) NULL,
+                callback_value BIGINT UNSIGNED NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                submitted_at DATETIME NULL,
+                updated_at DATETIME NULL,
+                credited_at DATETIME NULL,
+                INDEX idx_card_recharge_user (username, created_at),
+                INDEX idx_card_recharge_status (status, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+            try {
+                const legacy = JSON.parse(fs.readFileSync(RECHARGE_TX_FILE, 'utf8'));
+                if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+                    for (const [requestId, tx] of Object.entries(legacy)) {
+                        if (!tx || typeof tx !== 'object' || !validMinecraftUsername(String(tx.username || '')) ||
+                            !positiveInteger(tx.requested_value)) continue;
+                        await pool.execute(`INSERT IGNORE INTO nightmare_card_recharges
+                            (request_id, username, telco, requested_value, status, source, provider_response_status,
+                             provider_status, callback_value, created_at, submitted_at, updated_at, credited_at)
+                            VALUES (?, ?, ?, ?, ?, 'legacy', ?, ?, ?, COALESCE(?, NOW()), ?, ?, ?)`, [
+                            String(tx.request_id || requestId).slice(0, 100), tx.username,
+                            String(tx.telco || 'UNKNOWN').slice(0, 24), Number(tx.requested_value),
+                            String(tx.status || 'manual_review').slice(0, 32),
+                            tx.provider_response_status == null ? null : String(tx.provider_response_status).slice(0, 32),
+                            tx.provider_status == null ? null : String(tx.provider_status).slice(0, 32),
+                            positiveInteger(tx.callback_value),
+                            toMysqlDate(tx.created_at), toMysqlDate(tx.submitted_at),
+                            toMysqlDate(tx.updated_at), toMysqlDate(tx.credited_at)
+                        ]);
+                    }
+                }
+            } catch (err) {
+                if (err.code !== 'ENOENT') console.error('[Card recharge] Legacy import failed:', err.code || 'INVALID_LEGACY_DATA');
+            }
+        })().catch(err => { cardRechargeSchemaPromise = null; throw err; });
+    }
+    return cardRechargeSchemaPromise;
+}
 
 // Middleware kiểm tra Token
 const authenticateToken = (req, res, next) => {
@@ -196,23 +248,7 @@ function requireWebsiteOwner(req, res, next) {
 }
 
 
-// Hàm lưu lịch sử nạp (Local JSON)
-function saveRechargeLocal(username, amount) {
-    const data = JSON.parse(fs.readFileSync(DATABASE_FILE));
-    const userIndex = data.findIndex(item => item.username.toLowerCase() === username.toLowerCase());
-    if (userIndex !== -1) {
-        data[userIndex].total += parseInt(amount);
-    } else {
-        data.push({ username, total: parseInt(amount), lastUpdate: new Date() });
-    }
-    data.sort((a, b) => b.total - a.total);
-    fs.writeFileSync(DATABASE_FILE, JSON.stringify(data, null, 2));
-
-    const history = JSON.parse(fs.readFileSync(HISTORY_FILE));
-    history.unshift({ username, amount: parseInt(amount), date: new Date() });
-    if (history.length > 50) history.pop(); // Tăng lên 50 bản ghi
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(history, null, 2));
-}
+// New card recharge totals and history are derived from credited MySQL transactions.
 
 // Hàm gửi lệnh đến Minecraft Server qua RCON
 async function executeMcCommand(command) {
@@ -742,7 +778,10 @@ async function getTotalRecharge(username) {
     ),0) AS total FROM nightmare_payment_orders o
     LEFT JOIN nightmare_game_commands c ON c.id=o.id
     WHERE LOWER(o.username)=LOWER(?)`, [username]);
-    return legacyTotal + Number(row?.total || 0);
+    await ensureCardRechargeSchema();
+    const [[cards]] = await pool.execute(`SELECT COALESCE(SUM(requested_value),0) AS total
+        FROM nightmare_card_recharges WHERE LOWER(username)=LOWER(?) AND status='credited' AND source='live'`, [username]);
+    return legacyTotal + Number(row?.total || 0) + Number(cards?.total || 0);
 }
 
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
@@ -804,13 +843,7 @@ app.get('/api/auth/transactions', authenticateToken, async (req, res) => {
 
 // --- API RECHARGE ---
 
-// Helpers for card-recharge transactions. Keep transaction records separate from display history.
-function readRechargeTransactions() {
-    return JSON.parse(fs.readFileSync(RECHARGE_TX_FILE, 'utf8'));
-}
-function writeRechargeTransactions(data) {
-    fs.writeFileSync(RECHARGE_TX_FILE, JSON.stringify(data, null, 2));
-}
+// Card recharge transactions are persisted in MySQL; legacy JSON is imported by ensureCardRechargeSchema().
 function safeEqualHex(a, b) {
     if (typeof a !== 'string' || typeof b !== 'string' || !/^[a-f0-9]{32}$/i.test(a) || !/^[a-f0-9]{32}$/i.test(b)) return false;
     const aa = Buffer.from(a, 'hex');
@@ -824,6 +857,9 @@ function positiveInteger(value) {
     const n = Number(value);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
+function hashCardValue(value) {
+    return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
 
 app.post('/api/card-recharge', authenticateToken, async (req, res) => {
     const { user, type, amount, code, seri } = req.body || {};
@@ -834,61 +870,61 @@ app.post('/api/card-recharge', authenticateToken, async (req, res) => {
     const partnerKey = process.env.THECAOSIEUTOC_PARTNER_KEY;
     const telco = typeof type === 'string' ? type.trim().toUpperCase() : '';
     const denomination = positiveInteger(amount);
+    const cardCode = typeof code === 'string' ? code.trim() : '';
+    const cardSerial = typeof seri === 'string' ? seri.trim() : '';
 
     if (!partnerId || !partnerKey) return res.status(503).json({ status: 'error', message: 'Hệ thống nạp thẻ chưa được cấu hình.' });
-    if (!validMinecraftUsername(user) || !telco || typeof code !== 'string' || typeof seri !== 'string' || !code.trim() || !seri.trim() || !denomination) {
+    if (!validMinecraftUsername(user) || !telco || !cardCode || !cardSerial || !denomination) {
         return res.status(400).json({ status: 'error', message: 'Thông tin thẻ hoặc tên người chơi không hợp lệ.' });
     }
 
     const requestId = `nmtcyt_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-    const sign = crypto.createHash('md5').update(partnerKey + code.trim() + seri.trim()).digest('hex');
-    const txs = readRechargeTransactions();
-    txs[requestId] = {
-        request_id: requestId,
-        username: user,
-        telco,
-        requested_value: denomination,
-        status: 'submitting',
-        created_at: new Date().toISOString()
-    };
-    writeRechargeTransactions(txs);
+    const sign = crypto.createHash('md5').update(partnerKey + cardCode + cardSerial).digest('hex');
 
     try {
-        const response = await axios.post('https://thecaosieutoc.vn/chargingws/v2', {
-            command: 'charging',
-            partner_id: partnerId,
-            sign,
-            telco,
-            code: code.trim(),
-            serial: seri.trim(),
-            amount: denomination,
-            request_id: requestId
-        }, { timeout: 20000 });
-        const data = response.data || {};
-        const updated = readRechargeTransactions();
-        if (updated[requestId]) {
-            updated[requestId].provider_response_status = data.status ?? null;
-            updated[requestId].submitted_at = new Date().toISOString();
-            updated[requestId].status = ['99', 99, 'pending', 'success', '00'].includes(data.status) ? 'pending' : 'rejected';
-            writeRechargeTransactions(updated);
+        await ensureCardRechargeSchema();
+        await pool.execute(`INSERT INTO nightmare_card_recharges
+            (request_id, username, telco, requested_value, status, source, code_hash, serial_hash)
+            VALUES (?, ?, ?, ?, 'submitting', 'live', ?, ?)`,
+            [requestId, user, telco, denomination, hashCardValue(cardCode), hashCardValue(cardSerial)]);
+
+        try {
+            const response = await axios.post('https://thecaosieutoc.vn/chargingws/v2', {
+                command: 'charging', partner_id: partnerId, sign, telco,
+                code: cardCode, serial: cardSerial, amount: denomination, request_id: requestId
+            }, { timeout: 20000 });
+            const data = response.data || {};
+            const accepted = ['99', 99, 'pending', 'success', '00'].includes(data.status);
+            await pool.execute(`UPDATE nightmare_card_recharges
+                SET provider_response_status=?, submitted_at=NOW(), status=?
+                WHERE request_id=? AND status='submitting'`,
+                [data.status == null ? null : String(data.status).slice(0, 32), accepted ? 'pending' : 'rejected', requestId]);
+            if (accepted) {
+                return res.json({ status: 'success', message: 'Đã gửi thẻ, đang chờ nhà cung cấp xử lý.', request_id: requestId });
+            }
+            return res.status(400).json({ status: 'error', message: data.message || data.msg || 'Nhà cung cấp chưa chấp nhận thẻ.' });
+        } catch (error) {
+            if (error.response) {
+                await pool.execute(`UPDATE nightmare_card_recharges SET status='rejected', updated_at=NOW(),
+                    provider_response_status=? WHERE request_id=? AND status='submitting'`,
+                    [String(error.response.status).slice(0, 32), requestId]);
+                return res.status(502).json({ status: 'error', message: 'Nhà cung cấp từ chối hoặc không xử lý được yêu cầu nạp thẻ.' });
+            }
+            console.error('TheCaoSieuToc submit error:', error.message);
+            await pool.execute(`UPDATE nightmare_card_recharges SET status='submission_unknown', updated_at=NOW()
+                WHERE request_id=? AND status='submitting'`, [requestId]);
+            return res.status(502).json({ status: 'error', message: 'Chưa xác nhận được trạng thái gửi thẻ. Không gửi lại thẻ này; hãy kiểm tra giao dịch trước.' });
         }
-        if (['99', 99, 'pending', 'success', '00'].includes(data.status)) {
-            return res.json({ status: 'success', message: 'Đã gửi thẻ, đang chờ nhà cung cấp xử lý.', request_id: requestId });
-        }
-        return res.status(400).json({ status: 'error', message: data.message || data.msg || 'Nhà cung cấp chưa chấp nhận thẻ.' });
     } catch (error) {
-        console.error('TheCaoSieuToc submit error:', error.response?.status || error.message);
-        const updated = readRechargeTransactions();
-        if (updated[requestId]) { updated[requestId].status = 'submission_unknown'; writeRechargeTransactions(updated); }
-        return res.status(502).json({ status: 'error', message: 'Chưa xác nhận được trạng thái gửi thẻ. Không gửi lại thẻ này; hãy kiểm tra giao dịch trước.' });
+        console.error('Card recharge persistence failed:', error.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Không lưu được yêu cầu nạp thẻ. Vui lòng thử lại sau.' });
     }
 });
 
-// Provider callback configured as POST. Never grant points based only on callback-provided username/amount.
+// Provider callback: validate signature, match the submitted card hashes, then atomically claim processing.
 app.post('/api/callback', async (req, res) => {
     const partnerKey = process.env.THECAOSIEUTOC_PARTNER_KEY;
     if (!partnerKey) return res.status(503).send('Callback not configured');
-
     const payload = req.body || {};
     const { status, request_id, code, serial, callback_sign } = payload;
     if (typeof request_id !== 'string' || typeof code !== 'string' || typeof serial !== 'string' || typeof callback_sign !== 'string') {
@@ -897,57 +933,53 @@ app.post('/api/callback', async (req, res) => {
     const expectedSign = crypto.createHash('md5').update(partnerKey + code + serial).digest('hex');
     if (!safeEqualHex(callback_sign, expectedSign)) return res.status(403).send('Invalid signature');
 
-    const txs = readRechargeTransactions();
-    const tx = txs[request_id];
-    if (!tx) return res.status(404).send('Unknown transaction');
-    if (tx.status === 'credited' || tx.status === 'processing') return res.status(200).send('OK');
-
-    // Per provider docs, status 1 means successful; other statuses must never grant points.
-    if (!(status === 1 || status === '1')) {
-        tx.status = 'failed';
-        tx.provider_status = String(status);
-        tx.updated_at = new Date().toISOString();
-        txs[request_id] = tx;
-        writeRechargeTransactions(txs);
-        return res.status(200).send('OK');
-    }
-
-    // Credit using verified face value (value) when provided; fallback is not allowed.
-    const faceValue = positiveInteger(payload.value);
-    if (!faceValue || faceValue !== Number(tx.requested_value)) {
-        tx.status = 'manual_review';
-        tx.callback_value = payload.value ?? null;
-        tx.updated_at = new Date().toISOString();
-        txs[request_id] = tx;
-        writeRechargeTransactions(txs);
-        console.error('Recharge callback requires review:', request_id);
-        return res.status(200).send('OK');
-    }
-
-    tx.status = 'processing';
-    tx.callback_value = faceValue;
-    tx.updated_at = new Date().toISOString();
-    txs[request_id] = tx;
-    writeRechargeTransactions(txs);
-
     try {
-        // Keep prior behavior: 1 point per VND of the verified face value.
-        await executeMcCommand(`points give ${tx.username} ${faceValue}`);
-        saveRechargeLocal(tx.username, faceValue);
-        await executeMcCommand(`broadcast §6§l[ ★ NẠP THẺ ★ ] §fNgười chơi §b${tx.username} §fvừa nạp thành công §a${faceValue.toLocaleString('vi-VN')}đ §fvào hệ thống!`);
-        await executeMcCommand(`title ${tx.username} title {"text":"§a§lTHANKS FOR DONATING!"}`);
-        await executeMcCommand(`title ${tx.username} subtitle {"text":"§fBạn đã nhận được §e${faceValue.toLocaleString('vi-VN')} points"}`);
-        const latest = readRechargeTransactions();
-        if (latest[request_id]) {
-            latest[request_id].status = 'credited';
-            latest[request_id].credited_at = new Date().toISOString();
-            writeRechargeTransactions(latest);
+        await ensureCardRechargeSchema();
+        const [rows] = await pool.execute('SELECT * FROM nightmare_card_recharges WHERE request_id=? LIMIT 1', [request_id]);
+        const tx = rows[0];
+        if (!tx) return res.status(404).send('Unknown transaction');
+        if (tx.code_hash && tx.code_hash !== hashCardValue(code.trim())) return res.status(403).send('Card code mismatch');
+        if (tx.serial_hash && tx.serial_hash !== hashCardValue(serial.trim())) return res.status(403).send('Card serial mismatch');
+        if (tx.status === 'credited' || tx.status === 'processing') return res.status(200).send('OK');
+
+        if (!(status === 1 || status === '1')) {
+            await pool.execute(`UPDATE nightmare_card_recharges SET status='failed', provider_status=?, updated_at=NOW()
+                WHERE request_id=? AND status IN ('submitting','pending','submission_unknown')`,
+                [String(status).slice(0, 32), request_id]);
+            return res.status(200).send('OK');
         }
-        return res.status(200).send('OK');
+
+        const faceValue = positiveInteger(payload.value);
+        if (!faceValue || faceValue !== Number(tx.requested_value)) {
+            await pool.execute(`UPDATE nightmare_card_recharges SET status='manual_review', callback_value=?, updated_at=NOW()
+                WHERE request_id=? AND status IN ('submitting','pending','submission_unknown')`,
+                [faceValue, request_id]);
+            console.error('Recharge callback requires review:', request_id);
+            return res.status(200).send('OK');
+        }
+
+        const [claim] = await pool.execute(`UPDATE nightmare_card_recharges
+            SET status='processing', callback_value=?, provider_status=?, updated_at=NOW()
+            WHERE request_id=? AND status IN ('submitting','pending','submission_unknown')`,
+            [faceValue, String(status), request_id]);
+        if (!claim.affectedRows) return res.status(200).send('OK');
+
+        try {
+            await executeMcCommand(`points give ${tx.username} ${faceValue}`);
+            await pool.execute(`UPDATE nightmare_card_recharges SET status='credited', credited_at=NOW(), updated_at=NOW()
+                WHERE request_id=? AND status='processing'`, [request_id]);
+            await executeMcCommand(`broadcast §6§l[ ★ NẠP THẺ ★ ] §fNgười chơi §b${tx.username} §fvừa nạp thành công §a${faceValue.toLocaleString('vi-VN')}đ §fvào hệ thống!`);
+            await executeMcCommand(`title ${tx.username} title {"text":"§a§lTHANKS FOR DONATING!"}`);
+            await executeMcCommand(`title ${tx.username} subtitle {"text":"§fBạn đã nhận được §e${faceValue.toLocaleString('vi-VN')} points"}`);
+            return res.status(200).send('OK');
+        } catch (err) {
+            console.error('Callback processing error:', err.message);
+            // Keep processing state to prevent duplicate credits; manual review is required.
+            return res.status(500).send('Processing error; manual review required');
+        }
     } catch (err) {
-        console.error('Callback processing error:', err.message);
-        // Leave processing state for manual review to prevent duplicate credits.
-        return res.status(500).send('Processing error; manual review required');
+        console.error('Card callback database error:', err.code || 'DB_ERROR');
+        return res.status(503).send('Temporary database error');
     }
 });
 
@@ -1039,7 +1071,11 @@ app.get('/api/recent-recharge', async (req, res) => {
             WHERE (o.transaction_type='recharge' AND o.status='fulfilled')
                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
             ORDER BY date DESC LIMIT 20`);
-        const combined = [...legacyHistory, ...rows].map(row => ({
+        await ensureCardRechargeSchema();
+        const [cardRows] = await pool.query(`SELECT username, requested_value AS amount, credited_at AS date
+            FROM nightmare_card_recharges WHERE status='credited' AND source='live'
+            ORDER BY credited_at DESC LIMIT 20`);
+        const combined = [...legacyHistory, ...rows, ...cardRows].map(row => ({
             username: String(row.username || 'Người chơi'),
             amount: Number(row.amount || 0),
             date: row.date || row.createdAt || null
@@ -1067,6 +1103,7 @@ app.get('/api/health', async (req, res) => {
 });
 
 ensureSyncSchema().then(() => console.log('Minecraft sync schema ready')).catch(err => console.error('Minecraft sync schema unavailable:', err.code || 'DB_ERROR'));
+ensureCardRechargeSchema().then(() => console.log('Card recharge MySQL schema ready')).catch(err => console.error('Card recharge schema unavailable:', err.code || 'DB_ERROR'));
 ensureDiscordSchema().then(() => console.log('Discord link schema ready')).catch(err => console.error('Discord link schema unavailable:', err.code || 'DB_ERROR'));
 const { registerNews } = require('./news');
 registerNews(app, pool, authenticateToken);
