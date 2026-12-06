@@ -5,7 +5,7 @@ function pageParams(req) {
   return { page, limit, offset: (page - 1) * limit };
 }
 function searchTerm(req) { return String(req.query.q || '').trim().slice(0, 32); }
-function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner) {
+function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema) {
   const guard = [authenticateToken, requireWebsiteOwner];
 
   app.get('/api/admin/overview', ...guard, async (req, res) => {
@@ -86,6 +86,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner) {
     if(q){conditions.push('(username LIKE ? OR request_id LIKE ? OR telco LIKE ?)');params.push('%'+q+'%','%'+q+'%','%'+q+'%');}
     const where=conditions.length?'WHERE '+conditions.join(' AND '):'';
     try {
+      if (ensureCardRechargeSchema) await ensureCardRechargeSchema();
       await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_card_recharges (
         request_id VARCHAR(100) PRIMARY KEY, username VARCHAR(16) NOT NULL, telco VARCHAR(24) NOT NULL,
         requested_value BIGINT UNSIGNED NOT NULL, status VARCHAR(32) NOT NULL,
