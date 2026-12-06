@@ -247,13 +247,13 @@ async function ensureCardRechargeSchema() {
             try {
                 const history = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
                 if (Array.isArray(history)) {
-                    for (const item of history) {
+                    for (const [historyIndex, item] of history.entries()) {
                         const username = String(item?.username || '');
                         const amount = positiveInteger(item?.amount);
                         const occurredAt = toMysqlDate(item?.date);
                         if (!validMinecraftUsername(username) || !amount || !occurredAt) continue;
                         const id = crypto.createHash('sha256')
-                            .update(username.toLowerCase() + '|' + amount + '|' + occurredAt).digest('hex');
+                            .update(username.toLowerCase() + '|' + amount + '|' + occurredAt + '|' + historyIndex).digest('hex');
                         await pool.execute(`INSERT IGNORE INTO nightmare_recharge_history
                             (id,username,amount,occurred_at) VALUES (?,?,?,?)`,
                             [id, username, amount, occurredAt]);
