@@ -1150,7 +1150,7 @@ const { registerNews } = require('./news');
 registerNews(app, pool, authenticateToken);
 
 const { registerAdmin } = require('./admin');
-registerAdmin(app, pool, authenticateToken, requireWebsiteOwner);
+registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema);
 
 const { registerPayments } = require('./payments');
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
