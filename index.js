@@ -38,11 +38,14 @@ if (!JWT_SECRET) {
 }
 
 // Cấu hình MySQL (AuthMe)
+if (!process.env.DB_PASS) {
+    throw new Error('DB_PASS is required. Configure the production database password in the environment.');
+}
 const dbConfig = {
     host: process.env.DB_HOST || '127.0.0.1',
     port: parseInt(process.env.DB_PORT || '3306'),
     user: process.env.DB_USER || 'authme',
-    password: process.env.DB_PASS || '12345',
+    password: process.env.DB_PASS,
     database: process.env.DB_NAME || 'authme'
 };
 
