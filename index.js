@@ -164,12 +164,25 @@ function hashAuthMePassword(password) {
 // Card recharge state is stored in MySQL. Legacy JSON is imported idempotently on startup.
 let cardRechargeSchemaPromise;
 function toMysqlDate(value) {
-    const date = value ? new Date(value) : new Date();
+    if (value == null || value === '') return null;
+    const date = new Date(value);
     return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 19).replace('T', ' ');
 }
 async function ensureCardRechargeSchema() {
     if (!cardRechargeSchemaPromise) {
         cardRechargeSchemaPromise = (async () => {
+            await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_legacy_recharge_totals (
+                username VARCHAR(16) PRIMARY KEY,
+                total_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                last_update DATETIME NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+            await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_recharge_history (
+                id CHAR(64) PRIMARY KEY,
+                username VARCHAR(16) NOT NULL,
+                amount BIGINT UNSIGNED NOT NULL,
+                occurred_at DATETIME NOT NULL,
+                INDEX idx_legacy_recharge_history_date (occurred_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
             await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_card_recharges (
                 request_id VARCHAR(100) PRIMARY KEY,
                 username VARCHAR(16) NOT NULL,
@@ -211,7 +224,40 @@ async function ensureCardRechargeSchema() {
                     }
                 }
             } catch (err) {
-                if (err.code !== 'ENOENT') console.error('[Card recharge] Legacy import failed:', err.code || 'INVALID_LEGACY_DATA');
+                if (err.code !== 'ENOENT') console.error('[Card recharge] Legacy transaction import failed:', err.code || 'INVALID_LEGACY_DATA');
+            }
+            try {
+                const totals = JSON.parse(fs.readFileSync(DATABASE_FILE, 'utf8'));
+                if (Array.isArray(totals)) {
+                    for (const item of totals) {
+                        const username = String(item?.username || '');
+                        const total = Number(item?.total);
+                        if (!validMinecraftUsername(username) || !Number.isSafeInteger(total) || total < 0) continue;
+                        await pool.execute(`INSERT IGNORE INTO nightmare_legacy_recharge_totals
+                            (username,total_vnd,last_update) VALUES (?,?,?)`,
+                            [username, total, toMysqlDate(item.lastUpdate)]);
+                    }
+                }
+            } catch (err) {
+                if (err.code !== 'ENOENT') console.error('[Card recharge] Legacy totals import failed:', err.code || 'INVALID_LEGACY_DATA');
+            }
+            try {
+                const history = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
+                if (Array.isArray(history)) {
+                    for (const item of history) {
+                        const username = String(item?.username || '');
+                        const amount = positiveInteger(item?.amount);
+                        const occurredAt = toMysqlDate(item?.date);
+                        if (!validMinecraftUsername(username) || !amount || !occurredAt) continue;
+                        const id = crypto.createHash('sha256')
+                            .update(username.toLowerCase() + '|' + amount + '|' + occurredAt).digest('hex');
+                        await pool.execute(`INSERT IGNORE INTO nightmare_recharge_history
+                            (id,username,amount,occurred_at) VALUES (?,?,?,?)`,
+                            [id, username, amount, occurredAt]);
+                    }
+                }
+            } catch (err) {
+                if (err.code !== 'ENOENT') console.error('[Card recharge] Legacy history import failed:', err.code || 'INVALID_LEGACY_DATA');
             }
         })().catch(err => { cardRechargeSchemaPromise = null; throw err; });
     }
@@ -765,12 +811,8 @@ app.get('/api/admin/access', authenticateToken, (req, res) => {
 });
 
 async function getTotalRecharge(username) {
-    let legacyTotal = 0;
-    try {
-        const data = JSON.parse(fs.readFileSync(DATABASE_FILE, 'utf8'));
-        const entry = data.find(item => String(item.username || '').toLowerCase() === String(username).toLowerCase());
-        legacyTotal = Number(entry?.total || 0);
-    } catch (_) {}
+    await ensureCardRechargeSchema();
+    const [[legacy]] = await pool.execute('SELECT total_vnd AS total FROM nightmare_legacy_recharge_totals WHERE LOWER(username)=LOWER(?) LIMIT 1', [username]);
     const [[row]] = await pool.execute(`SELECT COALESCE(SUM(
         CASE WHEN (o.transaction_type='recharge' AND o.status='fulfilled')
             OR (o.transaction_type IN ('server','donation') AND c.status='completed')
@@ -778,10 +820,9 @@ async function getTotalRecharge(username) {
     ),0) AS total FROM nightmare_payment_orders o
     LEFT JOIN nightmare_game_commands c ON c.id=o.id
     WHERE LOWER(o.username)=LOWER(?)`, [username]);
-    await ensureCardRechargeSchema();
     const [[cards]] = await pool.execute(`SELECT COALESCE(SUM(requested_value),0) AS total
         FROM nightmare_card_recharges WHERE LOWER(username)=LOWER(?) AND status='credited' AND source='live'`, [username]);
-    return legacyTotal + Number(row?.total || 0) + Number(cards?.total || 0);
+    return Number(legacy?.total || 0) + Number(row?.total || 0) + Number(cards?.total || 0);
 }
 
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
@@ -1059,11 +1100,9 @@ app.get('/api/top-donation', (req, res) => readPaymentLeaderboard(req, res, 'don
 // Giữ API cũ để không làm hỏng những trang cũ chưa chuyển đổi.
 app.get('/api/recent-recharge', async (req, res) => {
     try {
-        let legacyHistory = [];
-        try {
-            const stored = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
-            if (Array.isArray(stored)) legacyHistory = stored;
-        } catch (_) {}
+        await ensureCardRechargeSchema();
+        const [legacyHistory] = await pool.query(`SELECT username, amount, occurred_at AS date
+            FROM nightmare_recharge_history ORDER BY occurred_at DESC LIMIT 20`);
         const [rows] = await pool.query(`SELECT o.username, o.amount_vnd AS amount,
             COALESCE(c.completed_at, o.fulfilled_at, o.created_at) AS date
             FROM nightmare_payment_orders o
@@ -1071,7 +1110,6 @@ app.get('/api/recent-recharge', async (req, res) => {
             WHERE (o.transaction_type='recharge' AND o.status='fulfilled')
                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
             ORDER BY date DESC LIMIT 20`);
-        await ensureCardRechargeSchema();
         const [cardRows] = await pool.query(`SELECT username, requested_value AS amount, credited_at AS date
             FROM nightmare_card_recharges WHERE status='credited' AND source='live'
             ORDER BY credited_at DESC LIMIT 20`);
