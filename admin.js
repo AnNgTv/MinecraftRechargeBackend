@@ -77,6 +77,35 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner) {
     } catch(err) { console.error('[Admin] Wallet transactions failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được lịch sử ví.'}); }
   });
 
+  app.get('/api/admin/card-recharges', ...guard, async (req,res) => {
+    const p=pageParams(req),q=searchTerm(req),state=String(req.query.status||'').trim();
+    const allowed=['submitting','pending','submission_unknown','rejected','failed','manual_review','processing','credited'];
+    if(state&&!allowed.includes(state)) return res.status(400).json({status:'error',message:'Trạng thái nạp thẻ không hợp lệ.'});
+    const conditions=[],params=[];
+    if(state){conditions.push('status=?');params.push(state);}
+    if(q){conditions.push('(username LIKE ? OR request_id LIKE ? OR telco LIKE ?)');params.push('%'+q+'%','%'+q+'%','%'+q+'%');}
+    const where=conditions.length?'WHERE '+conditions.join(' AND '):'';
+    try {
+      await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_card_recharges (
+        request_id VARCHAR(100) PRIMARY KEY, username VARCHAR(16) NOT NULL, telco VARCHAR(24) NOT NULL,
+        requested_value BIGINT UNSIGNED NOT NULL, status VARCHAR(32) NOT NULL,
+        source ENUM('live','legacy') NOT NULL DEFAULT 'live', code_hash CHAR(64) NULL, serial_hash CHAR(64) NULL,
+        provider_response_status VARCHAR(32) NULL, provider_status VARCHAR(32) NULL,
+        callback_value BIGINT UNSIGNED NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        submitted_at DATETIME NULL, updated_at DATETIME NULL, credited_at DATETIME NULL,
+        INDEX idx_card_recharge_user (username, created_at), INDEX idx_card_recharge_status (status, created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_card_recharges '+where,params);
+      const [rows]=await pool.execute(`SELECT request_id AS requestId,username,telco,requested_value AS amount,
+        status,source,provider_response_status AS providerResponseStatus,provider_status AS providerStatus,
+        callback_value AS callbackValue,created_at AS createdAt,submitted_at AS submittedAt,
+        updated_at AS updatedAt,credited_at AS creditedAt
+        FROM nightmare_card_recharges `+where+' ORDER BY created_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),
+        transactions:rows.map(x=>({...x,amount:Number(x.amount),callbackValue:x.callbackValue==null?null:Number(x.callbackValue)}))});
+    } catch(err) { console.error('[Admin] Card recharges failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được lịch sử nạp thẻ.'}); }
+  });
+
   app.get('/api/admin/revenue', ...guard, async (req,res) => {
     const p=pageParams(req),q=searchTerm(req);
     const where=q?'WHERE username LIKE ? OR reference_id LIKE ? OR recipient_bank LIKE ? OR recipient_name LIKE ?':'';
