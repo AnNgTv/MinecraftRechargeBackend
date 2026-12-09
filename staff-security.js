@@ -96,7 +96,7 @@ function registerStaffSecurity(app, pool, authenticateToken, requireWebsiteOwner
     const username = String(req.body?.username || '').trim();
     const eventType = String(req.body?.eventType || '').trim().slice(0,40);
     const details = String(req.body?.details || '').replace(/[\r\n\t]/g,' ').slice(0,200);
-    const allowed = new Set(['unregistered_attempt','failed_authentication','blocked_command']);
+    const allowed = new Set(['unregistered_attempt','failed_authentication','blocked_command','premium_verification_error','premium_auth_unavailable','premium_status_unknown','premium_verification_failed']);
     if (!validName(username) || !allowed.has(eventType)) return res.status(400).json({status:'error',message:'Invalid security event.'});
     try {
       await ensureSchema();
