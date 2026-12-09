@@ -15,8 +15,10 @@ function registerSupport(app,pool,authenticateToken) {
   let schemaPromise;
   const ensureSchema=()=>schemaPromise ||= (async()=>{
     await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_support_tickets (
-      id CHAR(36) PRIMARY KEY, username VARCHAR(16) NOT NULL,
-      subject VARCHAR(120) NOT NULL, status ENUM('open','closed') NOT NULL DEFAULT 'open',
+      id CHAR(36) PRIMARY KEY, username VARCHAR(16) NOT NULL, ign VARCHAR(16) NULL,
+      subject VARCHAR(120) NOT NULL,
+      status ENUM('open','waiting_player','resolved') NOT NULL DEFAULT 'open',
+      last_player_read_at DATETIME NULL, last_staff_read_at DATETIME NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       INDEX idx_support_user (username,updated_at), INDEX idx_support_status (status,updated_at)
@@ -28,49 +30,130 @@ function registerSupport(app,pool,authenticateToken) {
       INDEX idx_support_messages_ticket (ticket_id,id),
       CONSTRAINT fk_support_message_ticket FOREIGN KEY (ticket_id) REFERENCES nightmare_support_tickets(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    // Idempotent upgrades for installations created by earlier support versions.
+    for (const [column,definition] of [
+      ['ign','VARCHAR(16) NULL'],
+      ['last_player_read_at','DATETIME NULL'],
+      ['last_staff_read_at','DATETIME NULL']
+    ]) {
+      try { await pool.query(`ALTER TABLE nightmare_support_tickets ADD COLUMN ${column} ${definition}`); }
+      catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
+    }
+    await pool.query("UPDATE nightmare_support_tickets SET status='resolved' WHERE status='closed'");
+    await pool.query("ALTER TABLE nightmare_support_tickets MODIFY status ENUM('open','waiting_player','resolved') NOT NULL DEFAULT 'open'");
   })().catch(e=>{schemaPromise=null;throw e;});
   const cleanMessage=v=>typeof v==='string'?v.trim():'';
   const user=req=>String(req.user?.username||'').slice(0,16);
+  const validIgn=v=>typeof v==='string'&&/^[A-Za-z0-9_]{3,16}$/.test(v.trim());
   const fail=(res,e)=>{console.error('[Support chat]',e.code||'DB_ERROR');return res.status(503).json({status:'error',message:'Hệ thống hỗ trợ đang tạm thời gián đoạn.'});};
+  const windows=new Map();
+  function rateLimit(key,max,windowMs) {
+    const now=Date.now(),entry=windows.get(key);
+    if(!entry||now-entry.start>=windowMs){windows.set(key,{start:now,count:1});return false;}
+    entry.count++;
+    return entry.count>max;
+  }
   async function messages(ticketId) {
     const [rows]=await pool.execute(`SELECT id,sender_username AS sender,sender_type AS senderType,message,created_at AS createdAt
       FROM nightmare_support_messages WHERE ticket_id=? ORDER BY id ASC LIMIT 500`,[ticketId]);
     return rows;
   }
+  const playerStatus=s=>s==='resolved'?'Đã giải quyết':s==='waiting_player'?'Chờ người chơi':'Đang xử lý';
   app.post('/api/support/tickets',authenticateToken,async(req,res)=>{
-    const subject=cleanMessage(req.body?.subject).slice(0,120), message=cleanMessage(req.body?.message);
-    if(subject.length<3||!message||message.length>4000)return res.status(400).json({status:'error',message:'Tiêu đề tối thiểu 3 ký tự và nội dung không quá 4.000 ký tự.'});
-    try{await ensureSchema();const id=crypto.randomUUID();await pool.execute('INSERT INTO nightmare_support_tickets(id,username,subject) VALUES(?,?,?)',[id,user(req),subject]);await pool.execute("INSERT INTO nightmare_support_messages(ticket_id,sender_username,sender_type,message) VALUES(?,?,'player',?)",[id,user(req),message]);return res.status(201).json({status:'success',ticket:{id,subject,status:'open',messages:await messages(id)}});}catch(e){return fail(res,e);}
+    const subject=cleanMessage(req.body?.subject).slice(0,120), message=cleanMessage(req.body?.message), ign=cleanMessage(req.body?.ign);
+    if(!validIgn(ign)||ign.toLowerCase()!==user(req).toLowerCase())
+      return res.status(400).json({status:'error',message:'IGN phải hợp lệ và trùng với tên tài khoản Minecraft đang đăng nhập.'});
+    if(subject.length<3||!message||message.length>4000)
+      return res.status(400).json({status:'error',message:'Tiêu đề tối thiểu 3 ký tự và nội dung không quá 4.000 ký tự.'});
+    if(rateLimit('new:'+user(req).toLowerCase(),3,10*60*1000))
+      return res.status(429).json({status:'error',message:'Bạn đã tạo quá nhiều yêu cầu. Vui lòng thử lại sau 10 phút.'});
+    try{
+      await ensureSchema();const id=crypto.randomUUID();
+      await pool.execute("INSERT INTO nightmare_support_tickets(id,username,ign,subject,last_player_read_at) VALUES(?,?,?,?,NOW())",[id,user(req),ign,subject]);
+      await pool.execute("INSERT INTO nightmare_support_messages(ticket_id,sender_username,sender_type,message) VALUES(?,?,'player',?)",[id,user(req),message]);
+      return res.status(201).json({status:'success',ticket:{id,subject,ign,status:'open',messages:await messages(id)}});
+    }catch(e){return fail(res,e);}
   });
   app.get('/api/support/tickets',authenticateToken,async(req,res)=>{
-    try{await ensureSchema();const [rows]=await pool.execute(`SELECT t.id,t.subject,t.status,t.created_at AS createdAt,t.updated_at AS updatedAt,
-      (SELECT message FROM nightmare_support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS lastMessage
-      FROM nightmare_support_tickets t WHERE t.username=? ORDER BY t.updated_at DESC LIMIT 100`,[user(req)]);return res.json({status:'success',tickets:rows});}catch(e){return fail(res,e);}
+    try{
+      await ensureSchema();
+      const [rows]=await pool.execute(`SELECT t.id,t.subject,t.ign,t.status,t.created_at AS createdAt,t.updated_at AS updatedAt,
+        (SELECT message FROM nightmare_support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS lastMessage,
+        (SELECT COUNT(*) FROM nightmare_support_messages m WHERE m.ticket_id=t.id AND m.sender_type='staff'
+          AND m.created_at>COALESCE(t.last_player_read_at,'1970-01-01')) AS unreadCount
+        FROM nightmare_support_tickets t WHERE t.username=? ORDER BY t.updated_at DESC LIMIT 100`,[user(req)]);
+      return res.json({status:'success',tickets:rows});
+    }catch(e){return fail(res,e);}
   });
   app.get('/api/support/tickets/:id',authenticateToken,async(req,res)=>{
-    try{await ensureSchema();const [rows]=await pool.execute('SELECT id,username,subject,status,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=? AND username=?',[req.params.id,user(req)]);if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});return res.json({status:'success',ticket:{...rows[0],messages:await messages(rows[0].id)}});}catch(e){return fail(res,e);}
+    try{
+      await ensureSchema();
+      const [rows]=await pool.execute('SELECT id,username,ign,subject,status,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=? AND username=?',[req.params.id,user(req)]);
+      if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
+      await pool.execute('UPDATE nightmare_support_tickets SET last_player_read_at=NOW() WHERE id=?',[req.params.id]);
+      return res.json({status:'success',ticket:{...rows[0],messages:await messages(rows[0].id)}});
+    }catch(e){return fail(res,e);}
   });
   app.post('/api/support/tickets/:id/messages',authenticateToken,async(req,res)=>{
-    const message=cleanMessage(req.body?.message);if(!message||message.length>4000)return res.status(400).json({status:'error',message:'Tin nhắn không hợp lệ hoặc vượt quá 4.000 ký tự.'});
-    try{await ensureSchema();const [rows]=await pool.execute("SELECT id,status FROM nightmare_support_tickets WHERE id=? AND username=?",[req.params.id,user(req)]);if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});if(rows[0].status==='closed')return res.status(409).json({status:'error',message:'Yêu cầu đã đóng.'});await pool.execute("INSERT INTO nightmare_support_messages(ticket_id,sender_username,sender_type,message) VALUES(?,?,'player',?)",[req.params.id,user(req),message]);await pool.execute('UPDATE nightmare_support_tickets SET updated_at=CURRENT_TIMESTAMP WHERE id=?',[req.params.id]);return res.json({status:'success',messages:await messages(req.params.id)});}catch(e){return fail(res,e);}
+    const message=cleanMessage(req.body?.message);
+    if(!message||message.length>4000)return res.status(400).json({status:'error',message:'Tin nhắn không hợp lệ hoặc vượt quá 4.000 ký tự.'});
+    if(rateLimit('player-msg:'+user(req).toLowerCase(),12,60*1000))
+      return res.status(429).json({status:'error',message:'Bạn gửi tin nhắn quá nhanh. Vui lòng đợi một phút.'});
+    try{
+      await ensureSchema();
+      const [rows]=await pool.execute("SELECT id,status FROM nightmare_support_tickets WHERE id=? AND username=?",[req.params.id,user(req)]);
+      if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
+      await pool.execute("INSERT INTO nightmare_support_messages(ticket_id,sender_username,sender_type,message) VALUES(?,?,'player',?)",[req.params.id,user(req),message]);
+      await pool.execute("UPDATE nightmare_support_tickets SET status='open',updated_at=CURRENT_TIMESTAMP,last_player_read_at=NOW() WHERE id=?",[req.params.id]);
+      return res.json({status:'success',messages:await messages(req.params.id)});
+    }catch(e){return fail(res,e);}
   });
 
   const staff=[authenticateToken,requireSupportStaff];
   app.get('/api/admin/support/tickets',...staff,async(req,res)=>{
-    try{await ensureSchema();const [rows]=await pool.query(`SELECT t.id,t.username,t.subject,t.status,t.created_at AS createdAt,t.updated_at AS updatedAt,
-      (SELECT message FROM nightmare_support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS lastMessage
-      FROM nightmare_support_tickets t ORDER BY (t.status='open') DESC,t.updated_at DESC LIMIT 200`);return res.json({status:'success',tickets:rows});}catch(e){return fail(res,e);}
+    try{
+      await ensureSchema();
+      const [rows]=await pool.query(`SELECT t.id,t.username,t.ign,t.subject,t.status,t.created_at AS createdAt,t.updated_at AS updatedAt,
+        (SELECT message FROM nightmare_support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS lastMessage,
+        (SELECT COUNT(*) FROM nightmare_support_messages m WHERE m.ticket_id=t.id AND m.sender_type='player'
+          AND m.created_at>COALESCE(t.last_staff_read_at,'1970-01-01')) AS unreadCount
+        FROM nightmare_support_tickets t ORDER BY (t.status='resolved') ASC,t.updated_at DESC LIMIT 200`);
+      return res.json({status:'success',tickets:rows});
+    }catch(e){return fail(res,e);}
   });
   app.get('/api/admin/support/tickets/:id',...staff,async(req,res)=>{
-    try{await ensureSchema();const [rows]=await pool.execute('SELECT id,username,subject,status,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=?',[req.params.id]);if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});return res.json({status:'success',ticket:{...rows[0],messages:await messages(rows[0].id)}});}catch(e){return fail(res,e);}
+    try{
+      await ensureSchema();
+      const [rows]=await pool.execute('SELECT id,username,ign,subject,status,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=?',[req.params.id]);
+      if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
+      await pool.execute('UPDATE nightmare_support_tickets SET last_staff_read_at=NOW() WHERE id=?',[req.params.id]);
+      return res.json({status:'success',ticket:{...rows[0],messages:await messages(rows[0].id)}});
+    }catch(e){return fail(res,e);}
   });
   app.post('/api/admin/support/tickets/:id/messages',...staff,async(req,res)=>{
-    const message=cleanMessage(req.body?.message);if(!message||message.length>4000)return res.status(400).json({status:'error',message:'Tin nhắn không hợp lệ hoặc vượt quá 4.000 ký tự.'});
-    try{await ensureSchema();const [rows]=await pool.execute('SELECT id,status FROM nightmare_support_tickets WHERE id=?',[req.params.id]);if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});if(rows[0].status==='closed')return res.status(409).json({status:'error',message:'Yêu cầu đã đóng.'});await pool.execute("INSERT INTO nightmare_support_messages(ticket_id,sender_username,sender_type,message) VALUES(?,?,'staff',?)",[req.params.id,user(req),message]);await pool.execute('UPDATE nightmare_support_tickets SET updated_at=CURRENT_TIMESTAMP WHERE id=?',[req.params.id]);return res.json({status:'success',messages:await messages(req.params.id)});}catch(e){return fail(res,e);}
+    const message=cleanMessage(req.body?.message);
+    if(!message||message.length>4000)return res.status(400).json({status:'error',message:'Tin nhắn không hợp lệ hoặc vượt quá 4.000 ký tự.'});
+    if(rateLimit('staff-msg:'+user(req).toLowerCase(),30,60*1000))
+      return res.status(429).json({status:'error',message:'Bạn gửi tin nhắn quá nhanh. Vui lòng đợi một phút.'});
+    try{
+      await ensureSchema();
+      const [rows]=await pool.execute('SELECT id FROM nightmare_support_tickets WHERE id=?',[req.params.id]);
+      if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
+      await pool.execute("INSERT INTO nightmare_support_messages(ticket_id,sender_username,sender_type,message) VALUES(?,?,'staff',?)",[req.params.id,user(req),message]);
+      await pool.execute("UPDATE nightmare_support_tickets SET status='waiting_player',updated_at=CURRENT_TIMESTAMP,last_staff_read_at=NOW() WHERE id=?",[req.params.id]);
+      return res.json({status:'success',messages:await messages(req.params.id)});
+    }catch(e){return fail(res,e);}
   });
   app.patch('/api/admin/support/tickets/:id',...staff,async(req,res)=>{
-    const status=req.body?.status;if(!['open','closed'].includes(status))return res.status(400).json({status:'error',message:'Trạng thái không hợp lệ.'});
-    try{await ensureSchema();const [result]=await pool.execute('UPDATE nightmare_support_tickets SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',[status,req.params.id]);if(!result.affectedRows)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});return res.json({status:'success',status});}catch(e){return fail(res,e);}
+    const status=req.body?.status;
+    if(!['open','waiting_player','resolved'].includes(status))
+      return res.status(400).json({status:'error',message:'Trạng thái không hợp lệ.'});
+    try{
+      await ensureSchema();
+      const [result]=await pool.execute('UPDATE nightmare_support_tickets SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',[status,req.params.id]);
+      if(!result.affectedRows)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
+      return res.json({status:'success',status,label:playerStatus(status)});
+    }catch(e){return fail(res,e);}
   });
 }
 module.exports={registerSupport};
