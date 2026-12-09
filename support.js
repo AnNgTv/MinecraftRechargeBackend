@@ -156,5 +156,6 @@ function registerSupport(app,pool,authenticateToken) {
       return res.json({status:'success',status,label:playerStatus(status)});
     }catch(e){return fail(res,e);}
   });
+  ensureSchema().then(()=>console.log('[Support chat] schema ready')).catch(err=>console.error('[Support chat] schema unavailable:',err.code||'DB_ERROR'));
 }
 module.exports={registerSupport};
