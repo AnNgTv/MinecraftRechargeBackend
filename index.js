@@ -1152,6 +1152,9 @@ registerNews(app, pool, authenticateToken);
 const { registerAdmin } = require('./admin');
 registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema);
 
+const { registerSupport } = require('./support');
+registerSupport(app, pool, authenticateToken);
+
 const { registerPayments } = require('./payments');
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
     .then(() => console.log('Payment order schema ready'))
