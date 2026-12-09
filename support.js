@@ -39,6 +39,7 @@ function registerSupport(app,pool,authenticateToken) {
       try { await pool.query(`ALTER TABLE nightmare_support_tickets ADD COLUMN ${column} ${definition}`); }
       catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
     }
+    await pool.query("ALTER TABLE nightmare_support_tickets MODIFY status ENUM('open','closed','waiting_player','resolved') NOT NULL DEFAULT 'open'");
     await pool.query("UPDATE nightmare_support_tickets SET status='resolved' WHERE status='closed'");
     await pool.query("ALTER TABLE nightmare_support_tickets MODIFY status ENUM('open','waiting_player','resolved') NOT NULL DEFAULT 'open'");
   })().catch(e=>{schemaPromise=null;throw e;});
