@@ -74,6 +74,32 @@ if (!TOKEN) {
     return { linked: true, username: player.username, rank: player.rank || 'Chưa có rank' };
   }
 
+  const SECURITY_CHANNEL = process.env.DISCORD_SECURITY_CHANNEL_ID || CREDIT_CHANNEL;
+  let securityPolling = false;
+  async function notifyStaffSecurityEvents() {
+    if (securityPolling || !SECURITY_CHANNEL) return;
+    securityPolling = true;
+    try {
+      const response = await api.get('/internal/discord/security-events');
+      const events = response.data && response.data.events || [];
+      if (!events.length) return;
+      const channel = await client.channels.fetch(SECURITY_CHANNEL).catch(() => null);
+      if (!channel || !channel.isTextBased()) return;
+      for (const event of events) {
+        const embed = new EmbedBuilder()
+          .setColor(0xef4444)
+          .setTitle('Cảnh báo bảo mật tài khoản QTV')
+          .setDescription('Tài khoản: **' + event.username + '**\nSự kiện: **' + event.eventType + '**\nChi tiết: ' + (event.details || 'Không có'))
+          .setTimestamp(event.createdAt ? new Date(event.createdAt) : new Date())
+          .setFooter({ text: 'NIGHTMARE TCYT • Security #' + event.id });
+        await channel.send({ embeds: [embed] });
+        await api.post('/internal/discord/security-events/' + encodeURIComponent(event.id) + '/notified', {});
+      }
+    } catch (error) {
+      console.error('[Discord] Staff security notification failed:', error.response?.status || error.message);
+    } finally { securityPolling = false; }
+  }
+
   async function notifyPendingCredits() {
     if (polling || !CREDIT_CHANNEL) return;
     polling = true;
@@ -112,6 +138,8 @@ if (!TOKEN) {
     } catch (error) { console.error('[Discord] Command registration failed:', error.message); }
     await notifyPendingCredits();
     setInterval(notifyPendingCredits, 30000);
+    await notifyStaffSecurityEvents();
+    setInterval(notifyStaffSecurityEvents, 15000);
     setInterval(async () => {
       if (!GUILD_ID) return;
       try {
