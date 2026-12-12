@@ -131,7 +131,7 @@ function registerSupport(app,pool,authenticateToken) {
   app.get('/api/admin/support/tickets',...staff,async(req,res)=>{
     try{
       await ensureSchema();
-      const [rows]=await pool.query(`SELECT t.id,t.username,t.ign,t.subject,t.status,t.created_at AS createdAt,t.updated_at AS updatedAt,
+      const [rows]=await pool.query(`SELECT t.id,t.username,t.ign,t.subject,t.status,t.rating,t.rating_feedback AS ratingFeedback,t.created_at AS createdAt,t.updated_at AS updatedAt,
         (SELECT message FROM nightmare_support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS lastMessage,
         (SELECT COUNT(*) FROM nightmare_support_messages m WHERE m.ticket_id=t.id AND m.sender_type='player'
           AND m.created_at>COALESCE(t.last_staff_read_at,'1970-01-01')) AS unreadCount
