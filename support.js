@@ -34,7 +34,9 @@ function registerSupport(app,pool,authenticateToken) {
     for (const [column,definition] of [
       ['ign','VARCHAR(16) NULL'],
       ['last_player_read_at','DATETIME NULL'],
-      ['last_staff_read_at','DATETIME NULL']
+      ['last_staff_read_at','DATETIME NULL'],
+      ['rating','TINYINT NULL'],
+      ['rating_feedback','VARCHAR(500) NULL']
     ]) {
       try { await pool.query(`ALTER TABLE nightmare_support_tickets ADD COLUMN ${column} ${definition}`); }
       catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
@@ -89,7 +91,7 @@ function registerSupport(app,pool,authenticateToken) {
   app.get('/api/support/tickets/:id',authenticateToken,async(req,res)=>{
     try{
       await ensureSchema();
-      const [rows]=await pool.execute('SELECT id,username,ign,subject,status,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=? AND username=?',[req.params.id,user(req)]);
+      const [rows]=await pool.execute('SELECT id,username,ign,subject,status,rating,rating_feedback AS ratingFeedback,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=? AND username=?',[req.params.id,user(req)]);
       if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
       await pool.execute('UPDATE nightmare_support_tickets SET last_player_read_at=NOW() WHERE id=?',[req.params.id]);
       return res.json({status:'success',ticket:{...rows[0],messages:await messages(rows[0].id)}});
@@ -110,6 +112,21 @@ function registerSupport(app,pool,authenticateToken) {
     }catch(e){return fail(res,e);}
   });
 
+  app.post('/api/support/tickets/:id/rating',authenticateToken,async(req,res)=>{
+    const rating=Number(req.body?.rating), feedback=cleanMessage(req.body?.feedback);
+    if(!Number.isInteger(rating)||rating<1||rating>5||feedback.length>500)
+      return res.status(400).json({status:'error',message:'Đánh giá phải từ 1 đến 5 sao, phản hồi tối đa 500 ký tự.'});
+    try{
+      await ensureSchema();
+      const [rows]=await pool.execute("SELECT id,status,rating FROM nightmare_support_tickets WHERE id=? AND username=?",[req.params.id,user(req)]);
+      if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
+      if(rows[0].status!=='resolved')return res.status(409).json({status:'error',message:'Chỉ có thể đánh giá khi yêu cầu đã được giải quyết.'});
+      if(rows[0].rating!==null)return res.status(409).json({status:'error',message:'Yêu cầu này đã được đánh giá.'});
+      await pool.execute('UPDATE nightmare_support_tickets SET rating=?,rating_feedback=? WHERE id=? AND username=? AND rating IS NULL',[rating,feedback||null,req.params.id,user(req)]);
+      return res.json({status:'success',message:'Cảm ơn bạn đã đánh giá hỗ trợ.'});
+    }catch(e){return fail(res,e);}
+  });
+
   const staff=[authenticateToken,requireSupportStaff];
   app.get('/api/admin/support/tickets',...staff,async(req,res)=>{
     try{
@@ -125,7 +142,7 @@ function registerSupport(app,pool,authenticateToken) {
   app.get('/api/admin/support/tickets/:id',...staff,async(req,res)=>{
     try{
       await ensureSchema();
-      const [rows]=await pool.execute('SELECT id,username,ign,subject,status,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=?',[req.params.id]);
+      const [rows]=await pool.execute('SELECT id,username,ign,subject,status,rating,rating_feedback AS ratingFeedback,created_at AS createdAt,updated_at AS updatedAt FROM nightmare_support_tickets WHERE id=?',[req.params.id]);
       if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
       await pool.execute('UPDATE nightmare_support_tickets SET last_staff_read_at=NOW() WHERE id=?',[req.params.id]);
       return res.json({status:'success',ticket:{...rows[0],messages:await messages(rows[0].id)}});
@@ -153,7 +170,7 @@ function registerSupport(app,pool,authenticateToken) {
       await ensureSchema();
       const [result]=await pool.execute('UPDATE nightmare_support_tickets SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',[status,req.params.id]);
       if(!result.affectedRows)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
-      return res.json({status:'success',status,label:playerStatus(status)});
+      return res.json({status:'success',ticketStatus:status,label:playerStatus(status)});
     }catch(e){return fail(res,e);}
   });
   ensureSchema().then(()=>console.log('[Support chat] schema ready')).catch(err=>console.error('[Support chat] schema unavailable:',err.code||'DB_ERROR'));
