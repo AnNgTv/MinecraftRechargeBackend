@@ -120,9 +120,9 @@ function registerSupport(app,pool,authenticateToken) {
     try{
       await ensureSchema();
       const channelId=String(process.env.DISCORD_SUPPORT_FEEDBACK_CHANNEL_ID||'').trim();
-      const botServiceUrl=String(process.env.DISCORD_BOT_SERVICE_URL||'').trim().replace(/\\/$/,'');
+      const botServiceUrl=String(process.env.DISCORD_BOT_SERVICE_URL||'').trim().replace(/\/$/,'');
       const discordSharedKey=String(process.env.DISCORD_BOT_SHARED_KEY||'').trim();
-      if(!/^\\d{17,20}$/.test(channelId)||!/^https:\\/\\//i.test(botServiceUrl)||!discordSharedKey)
+      if(!/^\d{17,20}$/.test(channelId)||!/^https:\/\//i.test(botServiceUrl)||!discordSharedKey)
         return res.status(503).json({status:'error',message:'Kênh đánh giá Discord chưa được cấu hình. Vui lòng báo đội ngũ hỗ trợ.'});
       const [rows]=await pool.execute(`SELECT t.id,t.status,t.rating,t.ign,l.discord_username,l.discord_global_name
         FROM nightmare_support_tickets t
