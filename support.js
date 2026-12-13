@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('crypto');
+const axios = require('axios');
 
 function staffNames() {
   return [...new Set(['OWNER_USERNAMES','NEWS_OWNER_USERNAMES','NEWS_STAFF_USERNAMES']
@@ -118,12 +119,40 @@ function registerSupport(app,pool,authenticateToken) {
       return res.status(400).json({status:'error',message:'Đánh giá phải từ 1 đến 5 sao, phản hồi tối đa 500 ký tự.'});
     try{
       await ensureSchema();
-      const [rows]=await pool.execute("SELECT id,status,rating FROM nightmare_support_tickets WHERE id=? AND username=?",[req.params.id,user(req)]);
+      const channelId=String(process.env.DISCORD_SUPPORT_FEEDBACK_CHANNEL_ID||'').trim();
+      const botToken=String(process.env.DISCORD_BOT_TOKEN||'').trim();
+      if(!/^\\d{17,20}$/.test(channelId)||!botToken)
+        return res.status(503).json({status:'error',message:'Kênh đánh giá Discord chưa được cấu hình. Vui lòng báo đội ngũ hỗ trợ.'});
+      const [rows]=await pool.execute(`SELECT t.id,t.status,t.rating,t.ign,l.discord_username,l.discord_global_name
+        FROM nightmare_support_tickets t
+        LEFT JOIN nightmare_discord_links l ON LOWER(l.minecraft_username)=LOWER(t.username)
+        WHERE t.id=? AND t.username=? LIMIT 1`,[req.params.id,user(req)]);
       if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
-      if(rows[0].status!=='resolved')return res.status(409).json({status:'error',message:'Chỉ có thể đánh giá khi yêu cầu đã được giải quyết.'});
-      if(rows[0].rating!==null)return res.status(409).json({status:'error',message:'Yêu cầu này đã được đánh giá.'});
-      await pool.execute('UPDATE nightmare_support_tickets SET rating=?,rating_feedback=? WHERE id=? AND username=? AND rating IS NULL',[rating,feedback||null,req.params.id,user(req)]);
-      return res.json({status:'success',message:'Cảm ơn bạn đã đánh giá hỗ trợ.'});
+      const ticket=rows[0];
+      if(ticket.status!=='resolved')return res.status(409).json({status:'error',message:'Chỉ có thể đánh giá khi yêu cầu đã được giải quyết.'});
+      if(ticket.rating!==null)return res.status(409).json({status:'error',message:'Yêu cầu này đã được đánh giá.'});
+      if(!ticket.discord_username)return res.status(409).json({status:'error',message:'Hãy liên kết Discord trong hồ sơ trước khi gửi đánh giá.'});
+      const discordName=String(ticket.discord_global_name||ticket.discord_username).slice(0,64);
+      const starText='⭐'.repeat(rating)+'☆'.repeat(5-rating);
+      const embed={title:'Đánh giá hỗ trợ NIGHTMARE TCYT',color:rating>=4?0x8b5cf6:rating===3?0xf59e0b:0xef4444,
+        fields:[
+          {name:'Tên Discord/user(name) - [IGN]',value:discordName+' - ['+String(ticket.ign||user(req))+']',inline:false},
+          {name:'Đánh giá',value:starText+' ('+rating+'/5)',inline:false},
+          {name:'Nhận xét',value:feedback||'Không có nhận xét.',inline:false},
+          {name:'Mã yêu cầu',value:String(ticket.id),inline:false}
+        ],timestamp:new Date().toISOString(),footer:{text:'NIGHTMARE TCYT · Support Feedback'}};
+      try{
+        const discordResponse=await axios.post('https://discord.com/api/v10/channels/'+channelId+'/messages',
+          {embeds:[embed],allowed_mentions:{parse:[]}},
+          {headers:{Authorization:'Bot '+botToken,'Content-Type':'application/json'},timeout:10000});
+        if(!discordResponse.data?.id)throw new Error('Discord did not return a message ID');
+      }catch(discordError){
+        console.error('[Support rating] Discord delivery failed:',discordError.response?.status||discordError.code||'DISCORD_ERROR');
+        return res.status(502).json({status:'error',message:'Discord chưa nhận được đánh giá. Vui lòng thử lại sau.'});
+      }
+      const [updated]=await pool.execute('UPDATE nightmare_support_tickets SET rating=?,rating_feedback=? WHERE id=? AND username=? AND rating IS NULL AND status=\'resolved\'',[rating,feedback||null,req.params.id,user(req)]);
+      if(!updated.affectedRows)return res.status(409).json({status:'error',message:'Yêu cầu đã được đánh giá hoặc thay đổi. Hãy tải lại trang.'});
+      return res.json({status:'success',discordSent:true,message:'Đã gửi đánh giá lên Discord. Cảm ơn bạn!'});
     }catch(e){return fail(res,e);}
   });
 
