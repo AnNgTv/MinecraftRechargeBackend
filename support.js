@@ -139,7 +139,6 @@ function registerSupport(app,pool,authenticateToken) {
           {name:'Tên Discord/user(name) - [IGN]',value:discordName+' - ['+String(ticket.ign||user(req))+']',inline:false},
           {name:'Đánh giá',value:starText+' ('+rating+'/5)',inline:false},
           {name:'Nhận xét',value:feedback||'Không có nhận xét.',inline:false},
-          {name:'Mã yêu cầu',value:String(ticket.id),inline:false}
         ],timestamp:new Date().toISOString(),footer:{text:'NIGHTMARE TCYT · Support Feedback'}};
       try{
         const discordResponse=await axios.post('https://discord.com/api/v10/channels/'+channelId+'/messages',
