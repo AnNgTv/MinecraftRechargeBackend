@@ -120,8 +120,9 @@ function registerSupport(app,pool,authenticateToken) {
     try{
       await ensureSchema();
       const channelId=String(process.env.DISCORD_SUPPORT_FEEDBACK_CHANNEL_ID||'').trim();
-      const botToken=String(process.env.NIGHTMARE_TOKEN||process.env.DISCORD_BOT_TOKEN||'').trim();
-      if(!/^\d{17,20}$/.test(channelId)||!botToken)
+      const sharedKey=String(process.env.DISCORD_BOT_SHARED_KEY||'').trim();
+      const relayUrl=String(process.env.DISCORD_BOT_RELAY_URL||'https://nightmare-discord-bot.onrender.com').replace(/\/+$/,'');
+      if(!/^\d{17,20}$/.test(channelId)||!sharedKey||!relayUrl.startsWith('https://'))
         return res.status(503).json({status:'error',message:'Kênh đánh giá Discord chưa được cấu hình. Vui lòng báo đội ngũ hỗ trợ.'});
       const [rows]=await pool.execute(`SELECT t.id,t.status,t.rating,t.ign,l.discord_username,l.discord_global_name
         FROM nightmare_support_tickets t
@@ -144,10 +145,10 @@ function registerSupport(app,pool,authenticateToken) {
           {name:'Nhận xét',value:feedback||'Không có nhận xét.',inline:false},
         ],timestamp:new Date().toISOString(),footer:{text:'NIGHTMARE TCYT · Support Feedback'}};
       try{
-        const discordResponse=await axios.post('https://discord.com/api/v10/channels/'+channelId+'/messages',
-          {embeds:[embed],allowed_mentions:{parse:[]}},
-          {headers:{Authorization:'Bot '+botToken,'Content-Type':'application/json'},timeout:10000});
-        if(!discordResponse.data?.id)throw new Error('Discord did not return a message ID');
+        const discordResponse=await axios.post(relayUrl+'/internal/support-feedback',
+          {channelId,embed},
+          {headers:{'X-Discord-Key':sharedKey,'Content-Type':'application/json'},timeout:15000});
+        if(!discordResponse.data?.messageId)throw new Error('Discord relay did not return a message ID');
       }catch(discordError){
         console.error('[Support rating] Discord delivery failed:',discordError.response?.status||discordError.code||'DISCORD_ERROR');
         return res.status(502).json({status:'error',message:'Discord chưa nhận được đánh giá. Vui lòng thử lại sau.'});
