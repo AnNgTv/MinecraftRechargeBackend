@@ -296,8 +296,13 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
       return res.status(400).json({ status: 'error', message: 'Số tiền đổi phải từ 1.000đ và là bội số của 1.000đ.' });
     }
     const points = Math.floor(amount / 1000 * cfg.rate);
+    // NightmareLink processes website wallet exchanges with a strict 1,000,000-point
+    // per-command ceiling. Reject oversized exchanges before locking or debiting funds.
     if (!Number.isSafeInteger(points) || points < 1) {
       return res.status(400).json({ status: 'error', message: 'Số xu quy đổi không hợp lệ.' });
+    }
+    if (points > 1_000_000) {
+      return res.status(400).json({ status: 'error', message: 'Mỗi lần đổi tối đa 1.000.000 xu. Hãy chia thành nhiều giao dịch nhỏ.' });
     }
     let conn;
     try {
