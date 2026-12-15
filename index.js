@@ -51,7 +51,7 @@ const dbConfig = {
 
 const pool = mysql.createPool(dbConfig);
 const PLUGIN_SHARED_KEY = process.env.PLUGIN_SHARED_KEY || '';
-const ADMIN_SHARED_KEY = process.env.ADMIN_SHARED_KEY || '';
+const ADMIN_SHARED_KEY = process.env.ADMIN_SHARED_KEY || process.env['admin-shared-key'] || '';
 const DISCORD_BOT_SHARED_KEY = process.env.DISCORD_BOT_SHARED_KEY || '';
 
 async function ensureSyncSchema() {
