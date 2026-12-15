@@ -1,12 +1,13 @@
 'use strict';
 const axios = require('axios');
+const crypto = require('crypto');
 function pageParams(req) {
   const page = Math.max(1, Math.min(100000, Number.parseInt(req.query.page, 10) || 1));
   const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 25));
   return { page, limit, offset: (page - 1) * limit };
 }
 function searchTerm(req) { return String(req.query.q || '').trim().slice(0, 32); }
-function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema) {
+function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema, executeMcCommand) {
   const guard = [authenticateToken, requireWebsiteOwner];
 
 
@@ -44,6 +45,171 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       if(err.response?.status===401||err.response?.status===403)return res.status(503).json({status:'error',message:'Bot không có quyền xác minh Discord. Kiểm tra cấu hình bot.'});
       return res.status(503).json({status:'error',message:'Không thể tạo liên kết Discord lúc này.'});
     }
+  });
+
+
+  let ownerAuditReady;
+  async function ensureOwnerAudit() {
+    if (!ownerAuditReady) ownerAuditReady = pool.query(`CREATE TABLE IF NOT EXISTS nightmare_owner_admin_actions (
+      id CHAR(36) PRIMARY KEY, actor VARCHAR(64) NOT NULL, target_username VARCHAR(16) NOT NULL,
+      action_type VARCHAR(40) NOT NULL, details VARCHAR(500) NULL, result VARCHAR(24) NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_owner_admin_actions_target (target_username,created_at),
+      INDEX idx_owner_admin_actions_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(err => { ownerAuditReady=null; throw err; });
+    await ownerAuditReady;
+  }
+  async function auditOwnerAction(req,target,type,details,result) {
+    await ensureOwnerAudit();
+    await pool.execute('INSERT INTO nightmare_owner_admin_actions(id,actor,target_username,action_type,details,result) VALUES(?,?,?,?,?,?)',
+      [crypto.randomUUID(),String(req.user.username).slice(0,64),target,type,String(details||'').slice(0,500),result]);
+  }
+  async function getMinecraftMember(username) {
+    const [[member]]=await pool.execute('SELECT username FROM authme WHERE LOWER(username)=LOWER(?) LIMIT 1',[username]);
+    return member||null;
+  }
+  async function runOwnerCommand(command) {
+    if (typeof executeMcCommand !== 'function') throw new Error('RCON_NOT_CONFIGURED');
+    const output=String(await executeMcCommand(command)||'').slice(0,240);
+    if (/unknown command|no permission|you do not have permission|an internal error occurred/i.test(output))
+      throw new Error('MINECRAFT_COMMAND_REJECTED');
+    return output;
+  }
+
+  // Owner adjusts in-game PlayerPoints or Vault balance through the server console.
+  app.post('/api/admin/members/:username/balance', ...guard, async (req,res) => {
+    const username=String(req.params.username||'').trim();
+    const wallet=String(req.body?.wallet||'').toLowerCase();
+    const operation=String(req.body?.operation||'').toLowerCase();
+    const amount=Number(req.body?.amount);
+    if(!/^[A-Za-z0-9_]{3,16}$/.test(username)||!['points','money'].includes(wallet)||
+      !['add','subtract'].includes(operation)||!Number.isSafeInteger(amount)||amount<1||amount>1000000000)
+      return res.status(400).json({status:'error',message:'Thông tin số dư không hợp lệ.'});
+    try {
+      const member=await getMinecraftMember(username);
+      if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
+      const verb=operation==='add'?'give':'take';
+      const command=wallet==='points'
+        ? 'points '+verb+' "'+member.username+'" '+amount
+        : 'eco '+verb+' "'+member.username+'" '+amount;
+      const output=await runOwnerCommand(command);
+      await auditOwnerAction(req,member.username,wallet+'_'+operation, String(amount), 'success');
+      return res.json({status:'success',message:'Đã gửi lệnh cập nhật '+(wallet==='points'?'xu':'Vault')+' cho '+member.username+'.',output});
+    } catch(err) {
+      try { await auditOwnerAction(req,username,wallet+'_'+operation,String(amount),'failed'); } catch {}
+      console.error('[Admin] Balance action failed:',err.code||err.message||'RCON_ERROR');
+      return res.status(503).json({status:'error',message:err.message==='MINECRAFT_COMMAND_REJECTED'?'Minecraft từ chối lệnh. Kiểm tra plugin/quyền console.':'Không thể cập nhật số dư. Kiểm tra kết nối RCON.'});
+    }
+  });
+
+  // Owner assigns a LuckPerms primary group.
+  app.post('/api/admin/members/:username/rank', ...guard, async (req,res) => {
+    const username=String(req.params.username||'').trim(), rank=String(req.body?.rank||'').trim();
+    if(!/^[A-Za-z0-9_]{3,16}$/.test(username)||!/^[A-Za-z0-9_-]{1,32}$/.test(rank))
+      return res.status(400).json({status:'error',message:'Tên Minecraft hoặc rank không hợp lệ.'});
+    try {
+      const member=await getMinecraftMember(username);
+      if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
+      const output=await runOwnerCommand('lp user "'+member.username+'" parent set "'+rank+'"');
+      await auditOwnerAction(req,member.username,'rank_set',rank,'success');
+      return res.json({status:'success',message:'Đã gửi lệnh đổi rank '+member.username+' → '+rank+'.',output});
+    } catch(err) {
+      try { await auditOwnerAction(req,username,'rank_set',rank,'failed'); } catch {}
+      console.error('[Admin] Rank action failed:',err.code||err.message||'RCON_ERROR');
+      return res.status(503).json({status:'error',message:err.message==='MINECRAFT_COMMAND_REJECTED'?'LuckPerms từ chối lệnh hoặc không tìm thấy nhóm rank.':'Không thể đổi rank. Kiểm tra kết nối RCON.'});
+    }
+  });
+
+  // Lock/unlock means Minecraft server ban/pardon. It does not delete the AuthMe account.
+  app.post('/api/admin/members/:username/lock', ...guard, async (req,res) => {
+    const username=String(req.params.username||'').trim(), locked=req.body?.locked;
+    const reason=String(req.body?.reason||'Vi phạm quy định máy chủ').replace(/[\r\n"]/g,' ').trim().slice(0,100);
+    if(!/^[A-Za-z0-9_]{3,16}$/.test(username)||typeof locked!=='boolean')
+      return res.status(400).json({status:'error',message:'Thông tin khóa tài khoản không hợp lệ.'});
+    try {
+      const member=await getMinecraftMember(username);
+      if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
+      const command=locked?'ban "'+member.username+'" "'+(reason||'Owner khóa tài khoản')+'"':'pardon "'+member.username+'"';
+      const output=await runOwnerCommand(command);
+      await auditOwnerAction(req,member.username,locked?'account_ban':'account_unban',locked?reason:'', 'success');
+      return res.json({status:'success',message:locked?'Đã gửi lệnh khóa (ban) tài khoản Minecraft.':'Đã gửi lệnh mở khóa (pardon) tài khoản Minecraft.',output});
+    } catch(err) {
+      try { await auditOwnerAction(req,username,locked?'account_ban':'account_unban',reason,'failed'); } catch {}
+      console.error('[Admin] Account lock failed:',err.code||err.message||'RCON_ERROR');
+      return res.status(503).json({status:'error',message:err.message==='MINECRAFT_COMMAND_REJECTED'?'Minecraft từ chối lệnh khóa tài khoản.':'Không thể thực hiện. Kiểm tra kết nối RCON.'});
+    }
+  });
+
+  // Manually verify a bank transfer, then apply exactly the same crediting rules as the SePay webhook.
+  app.post('/api/admin/payments/:id/review', ...guard, async (req,res) => {
+    const decision=String(req.body?.decision||'').toLowerCase();
+    if(!['approve','reject'].includes(decision))return res.status(400).json({status:'error',message:'Quyết định giao dịch không hợp lệ.'});
+    let conn;
+    try {
+      conn=await pool.getConnection();await conn.beginTransaction();
+      const [rows]=await conn.execute('SELECT id,username,transaction_type,amount_vnd,total_points,status FROM nightmare_payment_orders WHERE id=? FOR UPDATE',[req.params.id]);
+      if(!rows.length){await conn.rollback();return res.status(404).json({status:'error',message:'Không tìm thấy giao dịch.'});}
+      const order=rows[0];
+      if(!['pending','needs_review'].includes(order.status)){await conn.rollback();return res.status(409).json({status:'error',message:'Giao dịch không còn ở trạng thái có thể duyệt.'});}
+      if(decision==='reject'){
+        const [changed]=await conn.execute("UPDATE nightmare_payment_orders SET status='expired' WHERE id=? AND status IN ('pending','needs_review')",[order.id]);
+        if(!changed.affectedRows){await conn.rollback();return res.status(409).json({status:'error',message:'Giao dịch vừa được xử lý ở nơi khác.'});}
+      } else {
+        const [changed]=await conn.execute("UPDATE nightmare_payment_orders SET status='paid',paid_at=NOW() WHERE id=? AND status IN ('pending','needs_review')",[order.id]);
+        if(!changed.affectedRows){await conn.rollback();return res.status(409).json({status:'error',message:'Giao dịch vừa được xử lý ở nơi khác.'});}
+        if(order.transaction_type==='recharge'){
+          await conn.execute(`INSERT INTO nightmare_wallet_accounts(username,balance_vnd,total_deposited_vnd) VALUES(?,?,?)
+            ON DUPLICATE KEY UPDATE balance_vnd=balance_vnd+VALUES(balance_vnd),total_deposited_vnd=total_deposited_vnd+VALUES(total_deposited_vnd)`,
+            [order.username,Number(order.amount_vnd),Number(order.amount_vnd)]);
+          await conn.execute(`INSERT INTO nightmare_wallet_transactions(id,username,transaction_type,amount_vnd,points,reference_id,description)
+            VALUES(?,?, 'deposit', ?,0,?,'Nạp tiền được Owner xác nhận')`,
+            [crypto.randomUUID(),order.username,Number(order.amount_vnd),'owner-deposit:'+order.id]);
+          await conn.execute("UPDATE nightmare_payment_orders SET status='fulfilled' WHERE id=?",[order.id]);
+        } else {
+          if(order.transaction_type==='donation'){
+            await conn.execute('INSERT IGNORE INTO nightmare_server_bonus_claims(username,order_id) VALUES(?,?)',[order.username,order.id]);
+          }
+          await conn.execute(`INSERT INTO nightmare_game_commands(id,username,command_type,amount,status,result_message)
+            VALUES(?,?,'points',?,'approved','Giao dịch được Owner xác nhận.')`,
+            [order.id,order.username,String(order.total_points)]);
+        }
+      }
+      await conn.commit();
+      try{await auditOwnerAction(req,order.username,'payment_'+decision,order.id,'success');}catch{}
+      return res.json({status:'success',message:decision==='approve'?'Đã xác nhận giao dịch và xử lý quyền lợi.':'Đã từ chối giao dịch.'});
+    } catch(err) {
+      if(conn)await conn.rollback();
+      console.error('[Admin] Payment review failed:',err.code||'DB_ERROR');
+      return res.status(503).json({status:'error',message:'Không thể xử lý giao dịch lúc này.'});
+    } finally {if(conn)conn.release();}
+  });
+
+  // Review a queued in-game points/money request. Approved requests are picked up by the Minecraft plugin.
+  app.post('/api/admin/game-requests/:id/review', ...guard, async (req,res) => {
+    const decision=String(req.body?.decision||'').toLowerCase();
+    if(!['approve','reject'].includes(decision))return res.status(400).json({status:'error',message:'Quyết định không hợp lệ.'});
+    try {
+      const [rows]=await pool.execute('SELECT id,username,status FROM nightmare_game_commands WHERE id=? LIMIT 1',[req.params.id]);
+      if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu game.'});
+      if(rows[0].status!=='pending')return res.status(409).json({status:'error',message:'Yêu cầu không còn ở trạng thái chờ.'});
+      const status=decision==='approve'?'approved':'rejected';
+      const [changed]=await pool.execute('UPDATE nightmare_game_commands SET status=?,result_message=?,reviewed_by=?,reviewed_at=NOW() WHERE id=? AND status=\'pending\'',
+        [status,decision==='approve'?'Đã được Owner duyệt.':'Đã bị Owner từ chối.',String(req.user.username).slice(0,64),req.params.id]);
+      if(!changed.affectedRows)return res.status(409).json({status:'error',message:'Yêu cầu vừa được xử lý ở nơi khác.'});
+      try{await auditOwnerAction(req,rows[0].username,'game_request_'+decision,req.params.id,'success');}catch{}
+      return res.json({status:'success',message:decision==='approve'?'Đã duyệt yêu cầu.':'Đã từ chối yêu cầu.'});
+    } catch(err) {
+      console.error('[Admin] Game request review failed:',err.code||'DB_ERROR');
+      return res.status(503).json({status:'error',message:'Không thể xử lý yêu cầu game.'});
+    }
+  });
+
+  app.get('/api/admin/actions', ...guard, async (req,res) => {
+    try {
+      await ensureOwnerAudit();
+      const [rows]=await pool.query('SELECT actor,target_username AS target,action_type AS type,details,result,created_at AS createdAt FROM nightmare_owner_admin_actions ORDER BY created_at DESC LIMIT 100');
+      return res.json({status:'success',actions:rows});
+    } catch(err) { console.error('[Admin] Action log failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được nhật ký Owner.'}); }
   });
 
   app.get('/api/admin/overview', ...guard, async (req, res) => {
