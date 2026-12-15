@@ -1150,7 +1150,7 @@ const { registerNews } = require('./news');
 registerNews(app, pool, authenticateToken);
 
 const { registerAdmin } = require('./admin');
-registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema);
+registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema, executeMcCommand);
 
 const { registerStaffSecurity } = require('./staff-security');
 registerStaffSecurity(app, pool, authenticateToken, requireWebsiteOwner, requirePluginKey, requireDiscordKey);
