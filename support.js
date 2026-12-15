@@ -131,8 +131,9 @@ function registerSupport(app,pool,authenticateToken) {
       const ticket=rows[0];
       if(ticket.status!=='resolved')return res.status(409).json({status:'error',message:'Chỉ có thể đánh giá khi yêu cầu đã được giải quyết.'});
       if(ticket.rating!==null)return res.status(409).json({status:'error',message:'Yêu cầu này đã được đánh giá.'});
-      if(!ticket.discord_username)return res.status(409).json({status:'error',message:'Hãy liên kết Discord trong hồ sơ trước khi gửi đánh giá.'});
-      const discordName=String(ticket.discord_global_name||ticket.discord_username).slice(0,64);
+      const discordName=ticket.discord_username
+        ? String(ticket.discord_global_name||ticket.discord_username).slice(0,64)
+        : 'Chưa liên kết Discord';
       const starText='⭐'.repeat(rating)+'☆'.repeat(5-rating);
       const embed={title:'Đánh giá hỗ trợ NIGHTMARE TCYT',color:rating>=4?0x8b5cf6:rating===3?0xf59e0b:0xef4444,
         fields:[
