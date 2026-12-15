@@ -130,6 +130,7 @@ function registerSupport(app,pool,authenticateToken) {
       if(!rows.length)return res.status(404).json({status:'error',message:'Không tìm thấy yêu cầu hỗ trợ.'});
       const ticket=rows[0];
       if(ticket.status!=='resolved')return res.status(409).json({status:'error',message:'Chỉ có thể đánh giá khi yêu cầu đã được giải quyết.'});
+      if(!ticket.discord_username)return res.status(409).json({status:'error',message:'Bạn cần liên kết Discord với tài khoản Minecraft trước khi đánh giá.'});
       if(ticket.rating!==null)return res.status(409).json({status:'error',message:'Yêu cầu này đã được đánh giá.'});
       const discordName=ticket.discord_username
         ? String(ticket.discord_global_name||ticket.discord_username).slice(0,64)
