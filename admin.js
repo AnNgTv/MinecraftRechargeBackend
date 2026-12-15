@@ -59,6 +59,26 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch(err => { ownerAuditReady=null; throw err; });
     await ownerAuditReady;
   }
+  let ownerWalletSchemaReady;
+  async function ensureOwnerWalletSchema() {
+    if(!ownerWalletSchemaReady) ownerWalletSchemaReady=(async()=>{
+      await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_wallet_accounts (
+        username VARCHAR(16) NOT NULL PRIMARY KEY,balance_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        total_deposited_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_wallet_transactions (
+        id CHAR(36) PRIMARY KEY,username VARCHAR(16) NOT NULL,
+        transaction_type ENUM('deposit','exchange','refund','admin_adjust') NOT NULL,
+        amount_vnd BIGINT UNSIGNED NOT NULL,points BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        reference_id VARCHAR(80) NOT NULL UNIQUE,description VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_nightmare_wallet_user (username,created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      await pool.query("ALTER TABLE nightmare_wallet_transactions MODIFY transaction_type ENUM('deposit','exchange','refund','admin_adjust') NOT NULL");
+    })().catch(err=>{ownerWalletSchemaReady=null;throw err;});
+    await ownerWalletSchemaReady;
+  }
   async function auditOwnerAction(req,target,type,details,result) {
     await ensureOwnerAudit();
     await pool.execute('INSERT INTO nightmare_owner_admin_actions(id,actor,target_username,action_type,details,result) VALUES(?,?,?,?,?,?)',
@@ -115,24 +135,9 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
     try {
       const member=await getMinecraftMember(username);
       if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
+      await ensureOwnerWalletSchema();
       conn=await pool.getConnection();
       await conn.beginTransaction();
-      await conn.execute(`CREATE TABLE IF NOT EXISTS nightmare_wallet_accounts (
-        username VARCHAR(16) NOT NULL PRIMARY KEY,
-        balance_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
-        total_deposited_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
-        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
-      await conn.execute(`CREATE TABLE IF NOT EXISTS nightmare_wallet_transactions (
-        id CHAR(36) PRIMARY KEY, username VARCHAR(16) NOT NULL,
-        transaction_type ENUM('deposit','exchange','refund','admin_adjust') NOT NULL,
-        amount_vnd BIGINT UNSIGNED NOT NULL, points BIGINT UNSIGNED NOT NULL DEFAULT 0,
-        reference_id VARCHAR(80) NOT NULL UNIQUE, description VARCHAR(255) NOT NULL,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_nightmare_wallet_user (username,created_at)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
-      // Migrate existing wallet history enum once so manual adjustments are not mislabeled as deposits/refunds.
-      await conn.execute("ALTER TABLE nightmare_wallet_transactions MODIFY transaction_type ENUM('deposit','exchange','refund','admin_adjust') NOT NULL");
       await conn.execute('INSERT INTO nightmare_wallet_accounts(username,balance_vnd,total_deposited_vnd) VALUES(?,0,0) ON DUPLICATE KEY UPDATE username=VALUES(username)',[member.username]);
       const [[wallet]]=await conn.execute('SELECT balance_vnd FROM nightmare_wallet_accounts WHERE username=? FOR UPDATE',[member.username]);
       const before=BigInt(wallet.balance_vnd);
