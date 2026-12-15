@@ -14,7 +14,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
   app.post('/api/admin/discord-links', ...guard, async (req,res) => {
     const minecraftUsername=String(req.body?.minecraftUsername||'').trim();
     const discordUserId=String(req.body?.discordUserId||'').trim();
-    if(!/^[A-Za-z0-9_]{3,16}$/.test(minecraftUsername)||!/^\\d{17,20}$/.test(discordUserId))
+    if(!/^[A-Za-z0-9_]{3,16}$/.test(minecraftUsername)||!/^\d{17,20}$/.test(discordUserId))
       return res.status(400).json({status:'error',message:'Tên Minecraft hoặc Discord ID không hợp lệ.'});
     const botToken=String(process.env.DISCORD_BOT_TOKEN||process.env.NIGHTMARE_TOKEN||'').trim();
     if(!botToken)return res.status(503).json({status:'error',message:'Bot Discord chưa được cấu hình để xác minh tài khoản.'});
