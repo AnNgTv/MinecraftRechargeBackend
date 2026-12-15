@@ -71,7 +71,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
   async function runOwnerCommand(command) {
     if (typeof executeMcCommand !== 'function') throw new Error('RCON_NOT_CONFIGURED');
     const output=String(await executeMcCommand(command)||'').slice(0,240);
-    if (/unknown command|no permission|you do not have permission|an internal error occurred/i.test(output))
+    if (/unknown command|no permission|you do not have permission|an internal error occurred|unknown group|group (?:not found|does not exist)|player (?:not found|does not exist)|unknown player/i.test(output))
       throw new Error('MINECRAFT_COMMAND_REJECTED');
     return output;
   }
@@ -93,7 +93,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
         ? 'points '+verb+' "'+member.username+'" '+amount
         : 'eco '+verb+' "'+member.username+'" '+amount;
       const output=await runOwnerCommand(command);
-      await auditOwnerAction(req,member.username,wallet+'_'+operation, String(amount), 'success');
+      try{await auditOwnerAction(req,member.username,wallet+'_'+operation,String(amount),'success');}catch(auditErr){console.error('[Admin] Audit write failed:',auditErr.code||'DB_ERROR');}
       return res.json({status:'success',message:'Đã gửi lệnh cập nhật '+(wallet==='points'?'xu':'Vault')+' cho '+member.username+'.',output});
     } catch(err) {
       try { await auditOwnerAction(req,username,wallet+'_'+operation,String(amount),'failed'); } catch {}
@@ -111,7 +111,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       const member=await getMinecraftMember(username);
       if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
       const output=await runOwnerCommand('lp user "'+member.username+'" parent set "'+rank+'"');
-      await auditOwnerAction(req,member.username,'rank_set',rank,'success');
+      try{await auditOwnerAction(req,member.username,'rank_set',rank,'success');}catch(auditErr){console.error('[Admin] Audit write failed:',auditErr.code||'DB_ERROR');}
       return res.json({status:'success',message:'Đã gửi lệnh đổi rank '+member.username+' → '+rank+'.',output});
     } catch(err) {
       try { await auditOwnerAction(req,username,'rank_set',rank,'failed'); } catch {}
@@ -131,7 +131,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
       const command=locked?'ban "'+member.username+'" "'+(reason||'Owner khóa tài khoản')+'"':'pardon "'+member.username+'"';
       const output=await runOwnerCommand(command);
-      await auditOwnerAction(req,member.username,locked?'account_ban':'account_unban',locked?reason:'', 'success');
+      try{await auditOwnerAction(req,member.username,locked?'account_ban':'account_unban',locked?reason:'','success');}catch(auditErr){console.error('[Admin] Audit write failed:',auditErr.code||'DB_ERROR');}
       return res.json({status:'success',message:locked?'Đã gửi lệnh khóa (ban) tài khoản Minecraft.':'Đã gửi lệnh mở khóa (pardon) tài khoản Minecraft.',output});
     } catch(err) {
       try { await auditOwnerAction(req,username,locked?'account_ban':'account_unban',reason,'failed'); } catch {}
