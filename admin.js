@@ -90,9 +90,15 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
   }
   async function runOwnerCommand(command) {
     if (typeof executeMcCommand !== 'function') throw new Error('RCON_NOT_CONFIGURED');
-    const output=String(await executeMcCommand(command)||'').slice(0,240);
-    if (/unknown command|no permission|you do not have permission|an internal error occurred|unknown group|group (?:not found|does not exist)|player (?:not found|does not exist)|unknown player/i.test(output))
-      throw new Error('MINECRAFT_COMMAND_REJECTED');
+    const output=String(await executeMcCommand(command) ?? '').trim().slice(0,1000);
+    // Keep the actual server reply attached to the error so logs can distinguish
+    // a plugin/permission rejection from a transport failure.
+    if (/unknown command|no permission|you do not have permission|an internal error occurred|unknown group|group (?:not found|does not exist)|player (?:not found|does not exist)|unknown player|not enough arguments|usage:/i.test(output)) {
+      const error=new Error('MINECRAFT_COMMAND_REJECTED');
+      error.code='MINECRAFT_COMMAND_REJECTED';
+      error.rconOutput=output;
+      throw error;
+    }
     return output;
   }
 
@@ -117,7 +123,8 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       return res.json({status:'success',message:'Đã gửi lệnh cập nhật '+(wallet==='points'?'xu':'Vault')+' cho '+member.username+'.',output});
     } catch(err) {
       try { await auditOwnerAction(req,username,wallet+'_'+operation,String(amount),'failed'); } catch {}
-      console.error('[Admin] Balance action failed:',err.code||err.message||'RCON_ERROR');
+      console.error('[Admin] Balance action failed:',err.code||err.message||'RCON_ERROR',
+        err.rconOutput ? '| RCON reply: '+String(err.rconOutput).slice(0,500) : '');
       return res.status(503).json({status:'error',message:err.message==='MINECRAFT_COMMAND_REJECTED'?'Minecraft từ chối lệnh. Kiểm tra plugin/quyền console.':'Không thể cập nhật số dư. Kiểm tra kết nối RCON.'});
     }
   });
@@ -183,7 +190,8 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       return res.json({status:'success',message:'Đã gửi lệnh đổi rank '+member.username+' → '+rank+'.',output});
     } catch(err) {
       try { await auditOwnerAction(req,username,'rank_set',rank,'failed'); } catch {}
-      console.error('[Admin] Rank action failed:',err.code||err.message||'RCON_ERROR');
+      console.error('[Admin] Rank action failed:',err.code||err.message||'RCON_ERROR',
+        err.rconOutput ? '| RCON reply: '+String(err.rconOutput).slice(0,500) : '');
       return res.status(503).json({status:'error',message:err.message==='MINECRAFT_COMMAND_REJECTED'?'LuckPerms từ chối lệnh hoặc không tìm thấy nhóm rank.':'Không thể đổi rank. Kiểm tra kết nối RCON.'});
     }
   });
@@ -203,7 +211,8 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       return res.json({status:'success',message:locked?'Đã gửi lệnh khóa (ban) tài khoản Minecraft.':'Đã gửi lệnh mở khóa (pardon) tài khoản Minecraft.',output});
     } catch(err) {
       try { await auditOwnerAction(req,username,locked?'account_ban':'account_unban',reason,'failed'); } catch {}
-      console.error('[Admin] Account lock failed:',err.code||err.message||'RCON_ERROR');
+      console.error('[Admin] Account lock failed:',err.code||err.message||'RCON_ERROR',
+        err.rconOutput ? '| RCON reply: '+String(err.rconOutput).slice(0,500) : '');
       return res.status(503).json({status:'error',message:err.message==='MINECRAFT_COMMAND_REJECTED'?'Minecraft từ chối lệnh khóa tài khoản.':'Không thể thực hiện. Kiểm tra kết nối RCON.'});
     }
   });
