@@ -351,7 +351,7 @@ const DISCORD_RANK_ROLE_MAP = (() => {
 })();
 async function hasEligibleDiscordRankRole(discordUserId, rank) {
     const guildId = String(process.env.DISCORD_GUILD_ID || '').trim();
-    const token = String(process.env.DISCORD_BOT_TOKEN || '').trim();
+    const token = String(process.env.DISCORD_BOT_TOKEN || process.env.NIGHTMARE_TOKEN || '').trim();
     const roleId = Object.entries(DISCORD_RANK_ROLE_MAP)
         .find(([name]) => normalizeCreditRank(name) === normalizeCreditRank(rank))?.[1];
     if (!guildId || !token || !roleId) return false;
