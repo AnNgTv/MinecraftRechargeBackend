@@ -144,6 +144,11 @@ function registerSupport(app,pool,authenticateToken) {
           {name:'Đánh giá',value:starText+' ('+rating+'/5)',inline:false},
           {name:'Nhận xét',value:feedback||'Không có nhận xét.',inline:false},
         ],timestamp:new Date().toISOString(),footer:{text:'NIGHTMARE TCYT · Support Feedback'}};
+      // Atomically reserve this ticket's single rating before sending to Discord.
+      // This prevents two simultaneous submissions from creating duplicate embeds.
+      const [claim]=await pool.execute("UPDATE nightmare_support_tickets SET rating=?,rating_feedback=? WHERE id=? AND username=? AND rating IS NULL AND status='resolved'",
+        [rating,feedback||null,req.params.id,user(req)]);
+      if(!claim.affectedRows)return res.status(409).json({status:'error',message:'Yêu cầu đã được đánh giá hoặc thay đổi. Hãy tải lại trang.'});
       try{
         const discordResponse=await axios.post(relayUrl+'/internal/support-feedback',
           {channelId,embed},
@@ -151,10 +156,14 @@ function registerSupport(app,pool,authenticateToken) {
         if(!discordResponse.data?.messageId)throw new Error('Discord relay did not return a message ID');
       }catch(discordError){
         console.error('[Support rating] Discord delivery failed:',discordError.response?.status||discordError.code||'DISCORD_ERROR');
+        try{
+          await pool.execute("UPDATE nightmare_support_tickets SET rating=NULL,rating_feedback=NULL WHERE id=? AND username=? AND rating=? AND status='resolved'",
+            [req.params.id,user(req),rating]);
+        }catch(resetError){
+          console.error('[Support rating] Could not release rating reservation:',resetError.code||'DB_ERROR');
+        }
         return res.status(502).json({status:'error',message:'Discord chưa nhận được đánh giá. Vui lòng thử lại sau.'});
       }
-      const [updated]=await pool.execute('UPDATE nightmare_support_tickets SET rating=?,rating_feedback=? WHERE id=? AND username=? AND rating IS NULL AND status=\'resolved\'',[rating,feedback||null,req.params.id,user(req)]);
-      if(!updated.affectedRows)return res.status(409).json({status:'error',message:'Yêu cầu đã được đánh giá hoặc thay đổi. Hãy tải lại trang.'});
       return res.json({status:'success',discordSent:true,message:'Đã gửi đánh giá lên Discord. Cảm ơn bạn!'});
     }catch(e){return fail(res,e);}
   });
