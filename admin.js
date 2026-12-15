@@ -102,6 +102,69 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
     }
   });
 
+
+  // Owner adjusts the website VND wallet, independently from PlayerPoints and Vault.
+  app.post('/api/admin/members/:username/wallet', ...guard, async (req,res) => {
+    const username=String(req.params.username||'').trim();
+    const operation=String(req.body?.operation||'').toLowerCase();
+    const amount=Number(req.body?.amount);
+    if(!/^[A-Za-z0-9_]{3,16}$/.test(username)||!['add','subtract'].includes(operation)||
+      !Number.isSafeInteger(amount)||amount<1||amount>1000000000000)
+      return res.status(400).json({status:'error',message:'Tên tài khoản hoặc số tiền VNĐ không hợp lệ.'});
+    let conn;
+    try {
+      const member=await getMinecraftMember(username);
+      if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft.'});
+      conn=await pool.getConnection();
+      await conn.beginTransaction();
+      await conn.execute(`CREATE TABLE IF NOT EXISTS nightmare_wallet_accounts (
+        username VARCHAR(16) NOT NULL PRIMARY KEY,
+        balance_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        total_deposited_vnd BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      await conn.execute(`CREATE TABLE IF NOT EXISTS nightmare_wallet_transactions (
+        id CHAR(36) PRIMARY KEY, username VARCHAR(16) NOT NULL,
+        transaction_type ENUM('deposit','exchange','refund','admin_adjust') NOT NULL,
+        amount_vnd BIGINT UNSIGNED NOT NULL, points BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        reference_id VARCHAR(80) NOT NULL UNIQUE, description VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_nightmare_wallet_user (username,created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      // Migrate existing wallet history enum once so manual adjustments are not mislabeled as deposits/refunds.
+      await conn.execute("ALTER TABLE nightmare_wallet_transactions MODIFY transaction_type ENUM('deposit','exchange','refund','admin_adjust') NOT NULL");
+      await conn.execute('INSERT INTO nightmare_wallet_accounts(username,balance_vnd,total_deposited_vnd) VALUES(?,0,0) ON DUPLICATE KEY UPDATE username=VALUES(username)',[member.username]);
+      const [[wallet]]=await conn.execute('SELECT balance_vnd FROM nightmare_wallet_accounts WHERE username=? FOR UPDATE',[member.username]);
+      const before=BigInt(wallet.balance_vnd);
+      const delta=BigInt(amount);
+      if(operation==='subtract'&&before<delta){
+        await conn.rollback();
+        return res.status(409).json({status:'error',message:'Số dư ví không đủ để trừ.'});
+      }
+      const after=operation==='add'?before+delta:before-delta;
+      if(after>18446744073709551615n){
+        await conn.rollback();
+        return res.status(400).json({status:'error',message:'Số dư vượt giới hạn lưu trữ.'});
+      }
+      await conn.execute('UPDATE nightmare_wallet_accounts SET balance_vnd=? WHERE username=?',[after.toString(),member.username]);
+      const reference='owner-adjust:'+crypto.randomUUID();
+      await conn.execute(`INSERT INTO nightmare_wallet_transactions(id,username,transaction_type,amount_vnd,points,reference_id,description)
+        VALUES(?,?,'admin_adjust',?,0,?,?)`,[
+        crypto.randomUUID(),member.username,amount,reference,
+        (operation==='add'?'Owner cộng ví':'Owner trừ ví')+' · '+String(req.user.username).slice(0,48)
+      ]);
+      await conn.commit();
+      try{await auditOwnerAction(req,member.username,'wallet_'+operation,amount+' VND | '+before.toString()+' → '+after.toString(),'success');}
+      catch(auditErr){console.error('[Admin] Wallet audit write failed:',auditErr.code||'DB_ERROR');}
+      return res.json({status:'success',username:member.username,beforeVnd:before.toString(),balanceVnd:after.toString(),
+        message:'Đã '+(operation==='add'?'cộng':'trừ')+' '+amount.toLocaleString('vi-VN')+'đ vào ví website của '+member.username+'.'});
+    } catch(err) {
+      if(conn)await conn.rollback();
+      console.error('[Admin] Wallet adjustment failed:',err.code||'DB_ERROR');
+      return res.status(503).json({status:'error',message:'Không thể cập nhật ví VNĐ lúc này.'});
+    } finally {if(conn)conn.release();}
+  });
+
   // Owner assigns a LuckPerms primary group.
   app.post('/api/admin/members/:username/rank', ...guard, async (req,res) => {
     const username=String(req.params.username||'').trim(), rank=String(req.body?.rank||'').trim();
@@ -238,9 +301,9 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
     const p=pageParams(req), q=searchTerm(req), where=q?'WHERE a.username LIKE ? OR a.realname LIKE ?':'', params=q?['%'+q+'%','%'+q+'%']:[];
     try {
       const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM authme a '+where,params);
-      const sql='SELECT a.username,a.realname,a.regdate,s.rank_name AS rank,s.points,s.balance,s.synced_at AS syncedAt,d.discord_username AS discordUsername,d.discord_global_name AS discordGlobalName,d.linked_at AS discordLinkedAt FROM authme a LEFT JOIN (SELECT p1.username,p1.rank_name,p1.points,p1.balance,p1.synced_at FROM nightmare_player_sync p1 INNER JOIN (SELECT LOWER(username) AS uname,MAX(synced_at) AS latest FROM nightmare_player_sync GROUP BY LOWER(username)) p2 ON LOWER(p1.username)=p2.uname AND p1.synced_at=p2.latest) s ON LOWER(s.username)=LOWER(a.username) LEFT JOIN nightmare_discord_links d ON LOWER(d.minecraft_username)=LOWER(a.username) '+where+' ORDER BY a.regdate DESC LIMIT ? OFFSET ?';
+      const sql='SELECT a.username,a.realname,a.regdate,s.rank_name AS rank,s.points,s.balance,s.synced_at AS syncedAt,w.balance_vnd AS walletBalanceVnd,d.discord_username AS discordUsername,d.discord_global_name AS discordGlobalName,d.linked_at AS discordLinkedAt FROM authme a LEFT JOIN (SELECT p1.username,p1.rank_name,p1.points,p1.balance,p1.synced_at FROM nightmare_player_sync p1 INNER JOIN (SELECT LOWER(username) AS uname,MAX(synced_at) AS latest FROM nightmare_player_sync GROUP BY LOWER(username)) p2 ON LOWER(p1.username)=p2.uname AND p1.synced_at=p2.latest) s ON LOWER(s.username)=LOWER(a.username) LEFT JOIN nightmare_discord_links d ON LOWER(d.minecraft_username)=LOWER(a.username) LEFT JOIN nightmare_wallet_accounts w ON LOWER(w.username)=LOWER(a.username) '+where+' ORDER BY a.regdate DESC LIMIT ? OFFSET ?';
       const [rows]=await pool.execute(sql,[...params,p.limit,p.offset]);
-      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),members:rows.map(x=>({username:x.username,realname:x.realname,registeredAt:x.regdate,rank:x.rank||null,points:x.points==null?null:String(x.points),balance:x.balance==null?null:Number(x.balance),syncedAt:x.syncedAt||null,discord:x.discordUsername?{username:x.discordUsername,globalName:x.discordGlobalName,linkedAt:x.discordLinkedAt}:null}))});
+      return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),members:rows.map(x=>({username:x.username,realname:x.realname,registeredAt:x.regdate,rank:x.rank||null,points:x.points==null?null:String(x.points),balance:x.balance==null?null:Number(x.balance),walletBalanceVnd:x.walletBalanceVnd==null?'0':String(x.walletBalanceVnd),syncedAt:x.syncedAt||null,discord:x.discordUsername?{username:x.discordUsername,globalName:x.discordGlobalName,linkedAt:x.discordLinkedAt}:null}))});
     } catch(err) { console.error('[Admin] Members failed:',err.code||'DB_ERROR'); return res.status(503).json({status:'error',message:'Không tải được danh sách thành viên.'}); }
   });
 
