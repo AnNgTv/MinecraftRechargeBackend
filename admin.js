@@ -147,9 +147,14 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
     let conn;
     try {
       conn=await pool.getConnection();await conn.beginTransaction();
-      const [rows]=await conn.execute('SELECT id,username,transaction_type,amount_vnd,total_points,status FROM nightmare_payment_orders WHERE id=? FOR UPDATE',[req.params.id]);
+      const [rows]=await conn.execute('SELECT id,username,transaction_type,amount_vnd,total_points,status,expires_at FROM nightmare_payment_orders WHERE id=? FOR UPDATE',[req.params.id]);
       if(!rows.length){await conn.rollback();return res.status(404).json({status:'error',message:'Không tìm thấy giao dịch.'});}
       const order=rows[0];
+      if(new Date(order.expires_at).getTime()<=Date.now()){
+        await conn.execute("UPDATE nightmare_payment_orders SET status='expired' WHERE id=? AND status IN ('pending','needs_review')",[order.id]);
+        await conn.commit();
+        return res.status(409).json({status:'error',message:'Giao dịch đã hết hạn, không thể duyệt tự động. Hãy kiểm tra thủ công trước khi xử lý.'});
+      }
       if(!['pending','needs_review'].includes(order.status)){await conn.rollback();return res.status(409).json({status:'error',message:'Giao dịch không còn ở trạng thái có thể duyệt.'});}
       if(decision==='reject'){
         const [changed]=await conn.execute("UPDATE nightmare_payment_orders SET status='expired' WHERE id=? AND status IN ('pending','needs_review')",[order.id]);
