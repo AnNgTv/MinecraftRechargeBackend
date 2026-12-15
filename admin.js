@@ -1,4 +1,5 @@
 'use strict';
+const axios = require('axios');
 function pageParams(req) {
   const page = Math.max(1, Math.min(100000, Number.parseInt(req.query.page, 10) || 1));
   const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit, 10) || 25));
@@ -7,6 +8,43 @@ function pageParams(req) {
 function searchTerm(req) { return String(req.query.q || '').trim().slice(0, 32); }
 function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensureCardRechargeSchema) {
   const guard = [authenticateToken, requireWebsiteOwner];
+
+
+  // Owner links a member's Minecraft account to a verified Discord user ID.
+  app.post('/api/admin/discord-links', ...guard, async (req,res) => {
+    const minecraftUsername=String(req.body?.minecraftUsername||'').trim();
+    const discordUserId=String(req.body?.discordUserId||'').trim();
+    if(!/^[A-Za-z0-9_]{3,16}$/.test(minecraftUsername)||!/^\\d{17,20}$/.test(discordUserId))
+      return res.status(400).json({status:'error',message:'Tên Minecraft hoặc Discord ID không hợp lệ.'});
+    const botToken=String(process.env.DISCORD_BOT_TOKEN||'').trim();
+    if(!botToken)return res.status(503).json({status:'error',message:'Bot Discord chưa được cấu hình để xác minh tài khoản.'});
+    try{
+      const [[member]]=await pool.execute('SELECT username FROM authme WHERE LOWER(username)=LOWER(?) LIMIT 1',[minecraftUsername]);
+      if(!member)return res.status(404).json({status:'error',message:'Không tìm thấy tài khoản Minecraft này.'});
+      const discordResponse=await axios.get('https://discord.com/api/v10/users/'+discordUserId,{
+        headers:{Authorization:'Bot '+botToken},timeout:10000
+      });
+      const discordUser=discordResponse.data||{};
+      if(String(discordUser.id)!==discordUserId||typeof discordUser.username!=='string')
+        return res.status(400).json({status:'error',message:'Không xác minh được tài khoản Discord.'});
+      const [conflicts]=await pool.execute(
+        'SELECT minecraft_username,discord_user_id FROM nightmare_discord_links WHERE LOWER(minecraft_username)=LOWER(?) OR discord_user_id=?',
+        [member.username,discordUserId]
+      );
+      if(conflicts.some(row=>String(row.minecraft_username).toLowerCase()!==String(member.username).toLowerCase()||String(row.discord_user_id)!==discordUserId))
+        return res.status(409).json({status:'error',message:'Minecraft hoặc Discord này đã được liên kết với tài khoản khác. Hãy gỡ liên kết cũ trước.'});
+      await pool.execute(`INSERT INTO nightmare_discord_links(minecraft_username,discord_user_id,discord_username,discord_global_name)
+        VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE discord_username=VALUES(discord_username),discord_global_name=VALUES(discord_global_name),linked_at=CURRENT_TIMESTAMP`,
+        [member.username,discordUserId,discordUser.username.slice(0,64),typeof discordUser.global_name==='string'?discordUser.global_name.slice(0,64):null]);
+      return res.json({status:'success',message:'Đã liên kết '+member.username+' với Discord '+discordUser.username+'.',
+        link:{minecraftUsername:member.username,discordUserId,discordUsername:discordUser.username,discordGlobalName:discordUser.global_name||null}});
+    }catch(err){
+      console.error('[Admin] Discord link failed:',err.response?.status||err.code||'DISCORD_ERROR');
+      if(err.response?.status===404)return res.status(404).json({status:'error',message:'Không tìm thấy Discord ID này.'});
+      if(err.response?.status===401||err.response?.status===403)return res.status(503).json({status:'error',message:'Bot không có quyền xác minh Discord. Kiểm tra cấu hình bot.'});
+      return res.status(503).json({status:'error',message:'Không thể tạo liên kết Discord lúc này.'});
+    }
+  });
 
   app.get('/api/admin/overview', ...guard, async (req, res) => {
     try {
