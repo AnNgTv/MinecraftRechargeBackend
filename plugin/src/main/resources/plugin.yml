@@ -1,0 +1,18 @@
+name: NightmareDelivery
+version: 0.1.0
+main: net.nmtcyt.delivery.NightmareDeliveryPlugin
+api-version: '1.20'
+depend: [Vault]
+commands:
+  giaohang:
+    description: Tạo hoặc xác nhận đơn giao vật phẩm
+    usage: /giaohang <người_nhận> <direct|automatic> [tip] | /giaohang xacnhan <id>
+    permission: nightmare.delivery.use
+  shipper:
+    description: Bảng điều khiển shipper
+    usage: /shipper <queue|nhan|giao> [id]
+permissions:
+  nightmare.delivery.use:
+    default: true
+  nightmare.delivery.shipper:
+    default: op
