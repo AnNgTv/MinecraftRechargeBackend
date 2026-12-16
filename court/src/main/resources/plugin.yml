@@ -1,0 +1,15 @@
+name: NightmareCourt
+version: 0.1.0
+main: net.nmtcyt.court.NightmareCourtPlugin
+api-version: '1.20'
+commands:
+  court:
+    description: Quản lý phiên tòa NightmareCourt
+    usage: /court help
+permissions:
+  nightmarecourt.owner:
+    description: Quyền chủ tọa và quản lý phiên tòa
+    default: op
+  nightmarecourt.attend:
+    description: Quyền tham dự phiên tòa
+    default: true
