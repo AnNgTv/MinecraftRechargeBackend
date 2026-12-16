@@ -1,0 +1,323 @@
+const crypto = require('crypto');
+
+const BASE_FEE_DEFAULT = 200;
+const MAX_TIP_DEFAULT = 50;
+const VALID_MODES = new Set(['direct', 'automatic']);
+const VALID_STATUSES = new Set([
+    'waiting_shipper', 'accepted', 'in_transit',
+    'awaiting_confirmation', 'delivered', 'cancelled', 'failed'
+]);
+
+function validPlayerName(value) {
+    return /^[A-Za-z0-9_]{3,16}$/.test(String(value || ''));
+}
+function safeInt(value, fallback = 0) {
+    const n = Number(value);
+    return Number.isSafeInteger(n) ? n : fallback;
+}
+function jsonItems(value) {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 64) return null;
+    try {
+        const encoded = JSON.stringify(value);
+        if (Buffer.byteLength(encoded, 'utf8') > 24000) return null;
+        return encoded;
+    } catch { return null; }
+}
+function rowToOrder(row) {
+    return {
+        id: row.id,
+        sender: row.sender_username,
+        recipient: row.recipient_username,
+        shipper: row.shipper_username || null,
+        mode: row.delivery_mode,
+        status: row.status,
+        itemSummary: row.item_summary,
+        items: (() => { try { return JSON.parse(row.item_payload); } catch { return []; } })(),
+        baseFee: Number(row.base_fee),
+        tip: Number(row.tip),
+        total: Number(row.total_fee),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+    };
+}
+
+function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, requirePluginKey) {
+    let schemaPromise;
+    async function ensureSchema() {
+        if (!schemaPromise) {
+            schemaPromise = (async () => {
+                await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_delivery_settings (
+                    setting_id TINYINT PRIMARY KEY,
+                    enabled TINYINT(1) NOT NULL DEFAULT 1,
+                    default_mode ENUM('direct','automatic') NOT NULL DEFAULT 'direct',
+                    direct_enabled TINYINT(1) NOT NULL DEFAULT 1,
+                    automatic_enabled TINYINT(1) NOT NULL DEFAULT 1,
+                    base_fee INT UNSIGNED NOT NULL DEFAULT 200,
+                    max_tip INT UNSIGNED NOT NULL DEFAULT 50,
+                    shipper_reward INT UNSIGNED NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+                await pool.query(`INSERT IGNORE INTO nightmare_delivery_settings
+                    (setting_id, enabled, default_mode, direct_enabled, automatic_enabled, base_fee, max_tip, shipper_reward)
+                    VALUES (1, 1, 'direct', 1, 1, 200, 50, 0)`);
+                await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_delivery_orders (
+                    id CHAR(36) PRIMARY KEY,
+                    sender_username VARCHAR(16) NOT NULL,
+                    recipient_username VARCHAR(16) NOT NULL,
+                    shipper_username VARCHAR(16) NULL,
+                    delivery_mode ENUM('direct','automatic') NOT NULL,
+                    status ENUM('waiting_shipper','accepted','in_transit','awaiting_confirmation','delivered','cancelled','failed') NOT NULL DEFAULT 'waiting_shipper',
+                    item_payload MEDIUMTEXT NOT NULL,
+                    item_summary VARCHAR(255) NOT NULL,
+                    base_fee INT UNSIGNED NOT NULL,
+                    tip INT UNSIGNED NOT NULL DEFAULT 0,
+                    total_fee INT UNSIGNED NOT NULL,
+                    payment_status ENUM('unpaid','paid','refunded') NOT NULL DEFAULT 'unpaid',
+                    plugin_reference VARCHAR(80) NULL,
+                    claimed_at DATETIME NULL,
+                    delivered_at DATETIME NULL,
+                    confirmed_at DATETIME NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    INDEX idx_delivery_sender (sender_username, created_at),
+                    INDEX idx_delivery_recipient (recipient_username, created_at),
+                    INDEX idx_delivery_shipper (shipper_username, status),
+                    INDEX idx_delivery_queue (status, created_at),
+                    UNIQUE KEY uq_delivery_plugin_reference (plugin_reference)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+                await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_delivery_events (
+                    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    order_id CHAR(36) NOT NULL,
+                    actor VARCHAR(32) NOT NULL,
+                    event_type VARCHAR(40) NOT NULL,
+                    details VARCHAR(255) NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_delivery_events_order (order_id, created_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+            })().catch(err => { schemaPromise = null; throw err; });
+        }
+        return schemaPromise;
+    }
+    async function getSettings() {
+        await ensureSchema();
+        const [rows] = await pool.query('SELECT * FROM nightmare_delivery_settings WHERE setting_id=1 LIMIT 1');
+        return rows[0];
+    }
+    async function event(conn, orderId, actor, type, details = null) {
+        await conn.execute('INSERT INTO nightmare_delivery_events (order_id,actor,event_type,details) VALUES (?,?,?,?)',
+            [orderId, String(actor).slice(0, 32), type, details == null ? null : String(details).slice(0, 255)]);
+    }
+
+    // The plugin is the only trusted source for creating an order because it must
+    // first remove the actual item stacks from the player's inventory into escrow.
+    app.post('/internal/delivery/orders', requirePluginKey, async (req, res) => {
+        const body = req.body || {};
+        const sender = String(body.sender || '');
+        const recipient = String(body.recipient || '');
+        const mode = String(body.mode || '');
+        const items = jsonItems(body.items);
+        const summary = String(body.itemSummary || 'Vật phẩm Minecraft').slice(0, 255);
+        const reference = String(body.pluginReference || '').slice(0, 80);
+        if (!validPlayerName(sender) || !validPlayerName(recipient) ||
+            sender.toLowerCase() === recipient.toLowerCase() ||
+            !VALID_MODES.has(mode) || !items || !reference) {
+            return res.status(400).json({ status: 'error', message: 'Thông tin đơn giao hàng không hợp lệ.' });
+        }
+        try {
+            const settings = await getSettings();
+            if (!settings.enabled) return res.status(409).json({ status: 'error', message: 'Hệ thống giao hàng đang tạm tắt.' });
+            if ((mode === 'direct' && !settings.direct_enabled) || (mode === 'automatic' && !settings.automatic_enabled)) {
+                return res.status(409).json({ status: 'error', message: 'Chế độ giao hàng này hiện đang tắt.' });
+            }
+            const baseFee = Number(settings.base_fee);
+            const tip = safeInt(body.tip, 0);
+            const maxTip = Number(settings.max_tip);
+            if (tip < 0 || tip > maxTip) {
+                return res.status(400).json({ status: 'error', message: `Tiền tip phải từ 0 đến ${maxTip} xu.` });
+            }
+            const id = crypto.randomUUID();
+            const total = baseFee + tip;
+            await pool.execute(`INSERT INTO nightmare_delivery_orders
+                (id,sender_username,recipient_username,delivery_mode,item_payload,item_summary,base_fee,tip,total_fee,plugin_reference)
+                VALUES (?,?,?,?,?,?,?,?,?,?)`,
+                [id, sender, recipient, mode, items, summary, baseFee, tip, total, reference]);
+            await pool.execute('INSERT INTO nightmare_delivery_events (order_id,actor,event_type,details) VALUES (?,?,?,?)',
+                [id, sender, 'created', `mode=${mode};total=${total}`]);
+            return res.status(201).json({ status: 'success', order: { id, sender, recipient, mode, status: 'waiting_shipper', baseFee, tip, total } });
+        } catch (err) {
+            if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ status: 'error', message: 'Đơn hàng tham chiếu này đã được tạo.' });
+            console.error('[Delivery] Create order failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tạo đơn giao hàng lúc này.' });
+        }
+    });
+
+    app.get('/internal/delivery/queue', requirePluginKey, async (req, res) => {
+        try {
+            await ensureSchema();
+            const [rows] = await pool.query(`SELECT * FROM nightmare_delivery_orders
+                WHERE status IN ('waiting_shipper','accepted','in_transit','awaiting_confirmation')
+                ORDER BY created_at ASC LIMIT 100`);
+            return res.json({ status: 'success', orders: rows.map(rowToOrder) });
+        } catch (err) {
+            console.error('[Delivery] Queue read failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Delivery queue unavailable.' });
+        }
+    });
+
+    app.post('/internal/delivery/orders/:id/claim', requirePluginKey, async (req, res) => {
+        const shipper = String(req.body?.shipper || '');
+        if (!validPlayerName(shipper)) return res.status(400).json({ status: 'error', message: 'Shipper không hợp lệ.' });
+        try {
+            await ensureSchema();
+            const conn = await pool.getConnection();
+            try {
+                await conn.beginTransaction();
+                const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_orders WHERE id=? FOR UPDATE', [req.params.id]);
+                if (!rows.length || rows[0].status !== 'waiting_shipper') {
+                    await conn.rollback();
+                    return res.status(409).json({ status: 'error', message: 'Đơn đã được nhận hoặc không còn tồn tại.' });
+                }
+                await conn.execute(`UPDATE nightmare_delivery_orders SET shipper_username=?,status='accepted',claimed_at=NOW()
+                    WHERE id=? AND status='waiting_shipper'`, [shipper, req.params.id]);
+                await event(conn, req.params.id, shipper, 'claimed');
+                await conn.commit();
+                return res.json({ status: 'success', message: 'Đã nhận đơn.' });
+            } catch (err) { await conn.rollback(); throw err; }
+            finally { conn.release(); }
+        } catch (err) {
+            console.error('[Delivery] Claim failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể nhận đơn.' });
+        }
+    });
+
+    app.post('/internal/delivery/orders/:id/status', requirePluginKey, async (req, res) => {
+        const shipper = String(req.body?.shipper || '');
+        const nextStatus = String(req.body?.status || '');
+        if (!validPlayerName(shipper) || !['in_transit','awaiting_confirmation','delivered','failed'].includes(nextStatus)) {
+            return res.status(400).json({ status: 'error', message: 'Trạng thái không hợp lệ.' });
+        }
+        try {
+            await ensureSchema();
+            const conn = await pool.getConnection();
+            try {
+                await conn.beginTransaction();
+                const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_orders WHERE id=? FOR UPDATE', [req.params.id]);
+                const order = rows[0];
+                if (!order || String(order.shipper_username || '').toLowerCase() !== shipper.toLowerCase()) {
+                    await conn.rollback();
+                    return res.status(403).json({ status: 'error', message: 'Bạn không phải shipper của đơn này.' });
+                }
+                const allowed = {
+                    accepted: ['in_transit','awaiting_confirmation','delivered','failed'],
+                    in_transit: ['awaiting_confirmation','delivered','failed'],
+                    awaiting_confirmation: ['delivered','failed']
+                };
+                if (!allowed[order.status]?.includes(nextStatus)) {
+                    await conn.rollback();
+                    return res.status(409).json({ status: 'error', message: 'Không thể chuyển trạng thái đơn.' });
+                }
+                await conn.execute(`UPDATE nightmare_delivery_orders SET status=?,
+                    delivered_at=IF(?='awaiting_confirmation' OR ?='delivered',NOW(),delivered_at),
+                    confirmed_at=IF(?='delivered',NOW(),confirmed_at)
+                    WHERE id=?`, [nextStatus,nextStatus,nextStatus,nextStatus,req.params.id]);
+                await event(conn, req.params.id, shipper, nextStatus);
+                await conn.commit();
+                return res.json({ status: 'success', message: 'Đã cập nhật trạng thái.' });
+            } catch (err) { await conn.rollback(); throw err; }
+            finally { conn.release(); }
+        } catch (err) {
+            console.error('[Delivery] Status update failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể cập nhật đơn.' });
+        }
+    });
+
+    app.get('/api/delivery/orders', authenticateToken, async (req, res) => {
+        try {
+            await ensureSchema();
+            const username = String(req.user?.username || '');
+            const [rows] = await pool.execute(`SELECT * FROM nightmare_delivery_orders
+                WHERE LOWER(sender_username)=LOWER(?) OR LOWER(recipient_username)=LOWER(?) OR LOWER(shipper_username)=LOWER(?)
+                ORDER BY created_at DESC LIMIT 100`, [username, username, username]);
+            return res.json({ status: 'success', orders: rows.map(rowToOrder) });
+        } catch (err) {
+            console.error('[Delivery] User orders failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tải đơn giao hàng.' });
+        }
+    });
+
+    app.post('/api/delivery/orders/:id/tip', authenticateToken, async (req, res) => {
+        const tip = safeInt(req.body?.tip, -1);
+        try {
+            const settings = await getSettings();
+            if (tip < 0 || tip > Number(settings.max_tip)) {
+                return res.status(400).json({ status: 'error', message: `Tip chỉ được từ 0 đến ${settings.max_tip} xu. Phí cơ bản không thể thấp hơn.` });
+            }
+            const [result] = await pool.execute(`UPDATE nightmare_delivery_orders
+                SET tip=?,total_fee=base_fee+?
+                WHERE id=? AND LOWER(recipient_username)=LOWER(?) AND status IN ('waiting_shipper','accepted')`,
+                [tip, tip, req.params.id, String(req.user?.username || '')]);
+            if (!result.affectedRows) return res.status(404).json({ status: 'error', message: 'Không tìm thấy đơn hoặc đơn đã bắt đầu giao.' });
+            return res.json({ status: 'success', baseFee: Number(settings.base_fee), tip, total: Number(settings.base_fee) + tip });
+        } catch (err) {
+            console.error('[Delivery] Tip update failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể cập nhật tip.' });
+        }
+    });
+
+    app.get('/api/admin/delivery/settings', authenticateToken, requireWebsiteOwner, async (req, res) => {
+        try {
+            const s = await getSettings();
+            return res.json({ status: 'success', settings: {
+                enabled: Boolean(s.enabled), defaultMode: s.default_mode,
+                directEnabled: Boolean(s.direct_enabled), automaticEnabled: Boolean(s.automatic_enabled),
+                baseFee: Number(s.base_fee), maxTip: Number(s.max_tip), shipperReward: Number(s.shipper_reward)
+            }});
+        } catch (err) {
+            console.error('[Delivery] Settings read failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tải cấu hình giao hàng.' });
+        }
+    });
+
+    app.patch('/api/admin/delivery/settings', authenticateToken, requireWebsiteOwner, async (req, res) => {
+        const b = req.body || {};
+        const baseFee = safeInt(b.baseFee, -1), maxTip = safeInt(b.maxTip, -1), reward = safeInt(b.shipperReward, -1);
+        if (baseFee < 1 || baseFee > 100000000 || maxTip < 0 || maxTip > 1000000 || reward < 0 || reward > 100000000 ||
+            !['direct','automatic'].includes(String(b.defaultMode || ''))) {
+            return res.status(400).json({ status: 'error', message: 'Cấu hình giá hoặc chế độ không hợp lệ.' });
+        }
+        try {
+            await ensureSchema();
+            await pool.execute(`UPDATE nightmare_delivery_settings SET enabled=?,default_mode=?,direct_enabled=?,
+                automatic_enabled=?,base_fee=?,max_tip=?,shipper_reward=? WHERE setting_id=1`,
+                [b.enabled ? 1 : 0, b.defaultMode, b.directEnabled ? 1 : 0, b.automaticEnabled ? 1 : 0, baseFee, maxTip, reward]);
+            return res.json({ status: 'success', message: 'Đã lưu cấu hình giao hàng.' });
+        } catch (err) {
+            console.error('[Delivery] Settings update failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể lưu cấu hình.' });
+        }
+    });
+
+    app.get('/api/admin/delivery/orders', authenticateToken, requireWebsiteOwner, async (req, res) => {
+        try {
+            await ensureSchema();
+            const [rows] = await pool.query('SELECT * FROM nightmare_delivery_orders ORDER BY created_at DESC LIMIT 200');
+            return res.json({ status: 'success', orders: rows.map(rowToOrder) });
+        } catch (err) {
+            console.error('[Delivery] Owner order list failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tải danh sách đơn.' });
+        }
+    });
+
+    app.get('/api/delivery/config', async (req, res) => {
+        try {
+            const s = await getSettings();
+            return res.json({ status: 'success', enabled: Boolean(s.enabled), defaultMode: s.default_mode,
+                directEnabled: Boolean(s.direct_enabled), automaticEnabled: Boolean(s.automatic_enabled),
+                baseFee: Number(s.base_fee), maxTip: Number(s.max_tip) });
+        } catch (err) {
+            console.error('[Delivery] Public config failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tải cấu hình giao hàng.' });
+        }
+    });
+}
+module.exports = { registerDelivery };
