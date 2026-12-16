@@ -246,16 +246,18 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
 
         var withdraw = economy.withdrawPlayer(recipient, total);
         if (!withdraw.transactionSuccess()) { shipper.sendMessage("§cKhông thể thu phí giao hàng."); return; }
+
+        // Persist the lock before inventory mutation. A crash can require Owner
+        // reconciliation, but it cannot silently duplicate the escrowed stack.
+        processedOrders.add(id);
+        saveProcessed();
         Map<Integer, ItemStack> leftovers = recipient.getInventory().addItem(item);
         if (!leftovers.isEmpty()) {
+            processedOrders.remove(id); saveProcessed();
             economy.depositPlayer(recipient, total);
             shipper.sendMessage("§cKhông thể chuyển đủ vật phẩm. Đã hoàn phí.");
             return;
         }
-
-        // Persist the id before any later retry can transfer the same escrow twice.
-        processedOrders.add(id);
-        saveProcessed();
         int reward = config.get("shipperReward").getAsInt();
         if (reward > 0) economy.depositPlayer(shipper, reward);
         JsonObject body = new JsonObject();
