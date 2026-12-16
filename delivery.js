@@ -151,6 +151,38 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         }
     });
 
+    app.get('/internal/delivery/config', requirePluginKey, async (req, res) => {
+        try {
+            const s = await getSettings();
+            return res.json({ status: 'success', enabled: Boolean(s.enabled),
+                defaultMode: s.default_mode, directEnabled: Boolean(s.direct_enabled),
+                automaticEnabled: Boolean(s.automatic_enabled), baseFee: Number(s.base_fee),
+                maxTip: Number(s.max_tip), shipperReward: Number(s.shipper_reward) });
+        } catch (err) {
+            console.error('[Delivery] Plugin config failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Delivery config unavailable.' });
+        }
+    });
+
+    app.post('/internal/delivery/orders/:id/confirm', requirePluginKey, async (req, res) => {
+        const recipient = String(req.body?.recipient || '');
+        if (!validPlayerName(recipient)) return res.status(400).json({ status: 'error', message: 'Người nhận không hợp lệ.' });
+        try {
+            await ensureSchema();
+            const [result] = await pool.execute(`UPDATE nightmare_delivery_orders
+                SET status='delivered',confirmed_at=NOW()
+                WHERE id=? AND LOWER(recipient_username)=LOWER(?) AND status='awaiting_confirmation'`,
+                [req.params.id, recipient]);
+            if (!result.affectedRows) return res.status(409).json({ status: 'error', message: 'Đơn chưa sẵn sàng xác nhận.' });
+            await pool.execute('INSERT INTO nightmare_delivery_events (order_id,actor,event_type) VALUES (?,?,?)',
+                [req.params.id, recipient, 'recipient_confirmed_in_game']);
+            return res.json({ status: 'success', message: 'Recipient confirmed delivery.' });
+        } catch (err) {
+            console.error('[Delivery] Plugin confirmation failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Could not confirm delivery.' });
+        }
+    });
+
     app.get('/internal/delivery/queue', requirePluginKey, async (req, res) => {
         try {
             await ensureSchema();
