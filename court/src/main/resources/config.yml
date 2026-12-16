@@ -1,0 +1,7 @@
+# UUID của Owner. Để trống thì quyền nightmarecourt.owner được dùng.
+owner-uuid: ""
+
+messages:
+  prefix: "&8[&cNightmareCourt&8] &r"
+  opened: "&c⚖ Phiên tòa đã được mở: &f{case}"
+  closed: "&c⚖ Phiên tòa đã kết thúc: &f{case}"
