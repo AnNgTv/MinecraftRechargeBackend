@@ -1,6 +1,5 @@
 plugins {
     id 'java'
-    id 'com.gradleup.shadow' version '8.3.6'
 }
 
 group = 'net.nmtcyt'
@@ -15,7 +14,6 @@ repositories {
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:1.20.6-R0.1-SNAPSHOT'
     compileOnly 'com.github.MilkBowl:VaultAPI:1.7'
-    implementation 'com.google.code.gson:gson:2.11.0'
 }
 
 java {
@@ -27,9 +25,7 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
-shadowJar {
-    archiveClassifier = ''
-    relocate 'com.google.gson', 'net.nmtcyt.delivery.libs.gson'
+jar {
+    archiveBaseName = 'NightmareDelivery'
+    archiveVersion = project.version
 }
-
-build.dependsOn shadowJar
