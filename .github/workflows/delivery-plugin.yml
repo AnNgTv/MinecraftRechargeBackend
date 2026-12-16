@@ -1,4 +1,4 @@
-name: Build NightmareDelivery Plugin
+name: Build NightmareDelivery + NightmareCourt Plugins
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - "plugin/**"
+      - "court/**"
       - ".github/workflows/delivery-plugin.yml"
   workflow_dispatch:
 
@@ -23,7 +24,7 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build plugin
-        run: gradle --no-daemon -p plugin clean build
+        run: gradle --no-daemon -p plugin clean build && gradle --no-daemon -p court clean build
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
         with:
