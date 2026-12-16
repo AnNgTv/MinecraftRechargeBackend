@@ -1,0 +1,8 @@
+backend:
+  url: "https://minecraftrechargebackend.onrender.com"
+  plugin-key: "CHANGE_ME"
+  timeout-seconds: 10
+
+delivery:
+  direct-distance: 5.0
+  processed-file: "processed-orders.yml"
