@@ -231,6 +231,74 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         }
     });
 
+    function isConfiguredShipper(username) {
+        const allowed = String(process.env.DELIVERY_SHIPPER_USERNAMES || '')
+            .split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+        return allowed.includes(String(username || '').trim().toLowerCase());
+    }
+
+    app.get('/api/delivery/available', authenticateToken, async (req, res) => {
+        const username = String(req.user?.username || '');
+        if (!isConfiguredShipper(username)) return res.status(403).json({ status: 'error', message: 'Tài khoản chưa được cấp quyền shipper.' });
+        try {
+            await ensureSchema();
+            const [rows] = await pool.query(`SELECT id,sender_username,recipient_username,delivery_mode,status,item_summary,
+                base_fee,tip,total_fee,created_at FROM nightmare_delivery_orders
+                WHERE status='waiting_shipper' ORDER BY created_at ASC LIMIT 100`);
+            return res.json({ status: 'success', orders: rows.map(row => ({
+                id: row.id, sender: row.sender_username, recipient: row.recipient_username,
+                mode: row.delivery_mode, status: row.status, itemSummary: row.item_summary,
+                baseFee: Number(row.base_fee), tip: Number(row.tip), total: Number(row.total_fee), createdAt: row.created_at
+            })) });
+        } catch (err) {
+            console.error('[Delivery] Available orders failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tải đơn đang chờ.' });
+        }
+    });
+
+    app.post('/api/delivery/orders/:id/claim', authenticateToken, async (req, res) => {
+        const shipper = String(req.user?.username || '');
+        if (!isConfiguredShipper(shipper)) return res.status(403).json({ status: 'error', message: 'Tài khoản chưa được cấp quyền shipper.' });
+        try {
+            await ensureSchema();
+            const conn = await pool.getConnection();
+            try {
+                await conn.beginTransaction();
+                const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_orders WHERE id=? FOR UPDATE', [req.params.id]);
+                if (!rows.length || rows[0].status !== 'waiting_shipper') {
+                    await conn.rollback();
+                    return res.status(409).json({ status: 'error', message: 'Đơn đã được nhận hoặc không còn tồn tại.' });
+                }
+                await conn.execute(`UPDATE nightmare_delivery_orders SET shipper_username=?,status='accepted',claimed_at=NOW()
+                    WHERE id=? AND status='waiting_shipper'`, [shipper, req.params.id]);
+                await event(conn, req.params.id, shipper, 'claimed_from_web');
+                await conn.commit();
+                return res.json({ status: 'success', message: 'Đã nhận đơn giao hàng.' });
+            } catch (err) { await conn.rollback(); throw err; }
+            finally { conn.release(); }
+        } catch (err) {
+            console.error('[Delivery] Web claim failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể nhận đơn.' });
+        }
+    });
+
+    app.post('/api/delivery/orders/:id/confirm', authenticateToken, async (req, res) => {
+        const recipient = String(req.user?.username || '');
+        try {
+            await ensureSchema();
+            const [result] = await pool.execute(`UPDATE nightmare_delivery_orders SET status='delivered',confirmed_at=NOW()
+                WHERE id=? AND LOWER(recipient_username)=LOWER(?) AND delivery_mode='direct'
+                AND status='awaiting_confirmation'`, [req.params.id, recipient]);
+            if (!result.affectedRows) return res.status(409).json({ status: 'error', message: 'Đơn chưa sẵn sàng xác nhận hoặc không thuộc về bạn.' });
+            await pool.execute('INSERT INTO nightmare_delivery_events (order_id,actor,event_type) VALUES (?,?,?)',
+                [req.params.id, recipient, 'recipient_confirmed']);
+            return res.json({ status: 'success', message: 'Đã xác nhận nhận hàng.' });
+        } catch (err) {
+            console.error('[Delivery] Recipient confirmation failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể xác nhận đơn.' });
+        }
+    });
+
     app.get('/api/delivery/orders', authenticateToken, async (req, res) => {
         try {
             await ensureSchema();
