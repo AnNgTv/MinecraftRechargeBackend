@@ -1159,6 +1159,10 @@ const { registerSupport } = require('./support');
 registerSupport(app, pool, authenticateToken);
 
 const { registerPayments } = require('./payments');
+
+const { registerDelivery } = require('./delivery');
+registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, requirePluginKey);
+
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
     .then(() => console.log('Payment order schema ready'))
     .catch(err => console.error('Payment order schema unavailable:', err.code || 'DB_ERROR'));
