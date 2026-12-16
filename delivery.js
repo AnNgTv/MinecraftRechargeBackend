@@ -249,9 +249,10 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                     return res.status(409).json({ status: 'error', message: 'Không thể chuyển trạng thái đơn.' });
                 }
                 await conn.execute(`UPDATE nightmare_delivery_orders SET status=?,
+                    payment_status=IF(? IN ('awaiting_confirmation','delivered'),'paid',payment_status),
                     delivered_at=IF(?='awaiting_confirmation' OR ?='delivered',NOW(),delivered_at),
                     confirmed_at=IF(?='delivered',NOW(),confirmed_at)
-                    WHERE id=?`, [nextStatus,nextStatus,nextStatus,nextStatus,req.params.id]);
+                    WHERE id=?`, [nextStatus,nextStatus,nextStatus,nextStatus,nextStatus,req.params.id]);
                 await event(conn, req.params.id, shipper, nextStatus);
                 await conn.commit();
                 return res.json({ status: 'success', message: 'Đã cập nhật trạng thái.' });
