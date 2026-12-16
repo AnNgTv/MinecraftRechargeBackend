@@ -71,19 +71,25 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         } catch (IOException e) { getLogger().severe("Could not persist processed order IDs: " + e.getMessage()); }
     }
 
-    private JsonObject request(String method, String path, JsonObject body) throws Exception {
-        if (backendUrl.isBlank() || pluginKey.isBlank() || pluginKey.equals("CHANGE_ME")) throw new IllegalStateException("Backend chưa cấu hình.");
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(backendUrl + path))
-                .timeout(Duration.ofSeconds(getConfig().getInt("backend.timeout-seconds", 10)))
-                .header("X-Plugin-Key", pluginKey).header("Content-Type", "application/json");
-        if ("GET".equals(method)) builder.GET();
-        else builder.method(method, HttpRequest.BodyPublishers.ofString(body == null ? "{}" : gson.toJson(body)));
-        HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-        JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IllegalStateException(json.has("message") ? json.get("message").getAsString() : "Backend HTTP " + response.statusCode());
+    private JsonObject request(String method, String path, JsonObject body) {
+        try {
+            if (backendUrl.isBlank() || pluginKey.isBlank() || pluginKey.equals("CHANGE_ME")) throw new IllegalStateException("Backend chưa cấu hình.");
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(backendUrl + path))
+                    .timeout(Duration.ofSeconds(getConfig().getInt("backend.timeout-seconds", 10)))
+                    .header("X-Plugin-Key", pluginKey).header("Content-Type", "application/json");
+            if ("GET".equals(method)) builder.GET();
+            else builder.method(method, HttpRequest.BodyPublishers.ofString(body == null ? "{}" : gson.toJson(body)));
+            HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IllegalStateException(json.has("message") ? json.get("message").getAsString() : "Backend HTTP " + response.statusCode());
+            }
+            return json;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Không kết nối được backend: " + e.getMessage(), e);
         }
-        return json;
     }
 
     private void async(Player player, Runnable work) {
