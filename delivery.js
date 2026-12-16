@@ -325,7 +325,8 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                 WHERE id=? AND LOWER(recipient_username)=LOWER(?) AND status IN ('waiting_shipper','accepted')`,
                 [tip, tip, req.params.id, String(req.user?.username || '')]);
             if (!result.affectedRows) return res.status(404).json({ status: 'error', message: 'Không tìm thấy đơn hoặc đơn đã bắt đầu giao.' });
-            return res.json({ status: 'success', baseFee: Number(settings.base_fee), tip, total: Number(settings.base_fee) + tip });
+            const [rows] = await pool.execute('SELECT base_fee,total_fee FROM nightmare_delivery_orders WHERE id=?', [req.params.id]);
+            return res.json({ status: 'success', baseFee: Number(rows[0].base_fee), tip, total: Number(rows[0].total_fee) });
         } catch (err) {
             console.error('[Delivery] Tip update failed:', err.code || 'DB_ERROR');
             return res.status(503).json({ status: 'error', message: 'Không thể cập nhật tip.' });
