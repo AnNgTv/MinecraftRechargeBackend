@@ -123,6 +123,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         int tip = 0;
         try { if (args.length >= 3) tip = Integer.parseInt(args[2]); } catch (NumberFormatException ignored) { tip = -1; }
         if (tip < 0) { player.sendMessage("§cTip không hợp lệ."); return true; }
+        final int tipAmount = tip;
         ItemStack held = player.getInventory().getItemInMainHand();
         if (held.getType() == Material.AIR) { player.sendMessage("§cHãy cầm vật phẩm muốn gửi trên tay chính."); return true; }
         ItemStack escrow = held.clone();
@@ -138,7 +139,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             JsonArray items = new JsonArray(); items.add(item);
             JsonObject body = new JsonObject();
             body.addProperty("sender", player.getName()); body.addProperty("recipient", recipient);
-            body.addProperty("mode", mode); body.addProperty("tip", tip);
+            body.addProperty("mode", mode); body.addProperty("tip", tipAmount);
             body.addProperty("itemSummary", escrow.getAmount() + "x " + escrow.getType().name());
             body.addProperty("pluginReference", reference); body.add("items", items);
             try {
@@ -190,59 +191,77 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         }
         if (action.equals("giao")) {
             if (processedOrders.contains(id)) { player.sendMessage("§cĐơn này đã được plugin đánh dấu xử lý. Không giao lại để tránh nhân đôi item."); return true; }
-            async(player, () -> deliver(player, id));
+            async(player, () -> {
+                JsonObject response = request("GET", "/internal/delivery/queue", null);
+                JsonObject order = null;
+                for (JsonElement e : response.getAsJsonArray("orders")) {
+                    JsonObject candidate = e.getAsJsonObject();
+                    if (candidate.get("id").getAsString().equals(id)) { order = candidate; break; }
+                }
+                if (order == null) throw new IllegalStateException("Không tìm thấy đơn trong hàng đợi.");
+                JsonObject settings = request("GET", "/internal/delivery/config", null);
+                JsonObject finalOrder = order;
+                Bukkit.getScheduler().runTask(this, () -> performDelivery(player, finalOrder, settings));
+            });
             return true;
         }
         player.sendMessage("§eDùng: /shipper queue | /shipper nhan <ID> | /shipper giao <ID>");
         return true;
     }
 
-    private void deliver(Player shipper, String id) throws Exception {
-        JsonObject response = request("GET", "/internal/delivery/queue", null);
-        JsonArray orders = response.getAsJsonArray("orders");
-        JsonObject order = null;
-        for (JsonElement e : orders) if (e.getAsJsonObject().get("id").getAsString().equals(id)) { order = e.getAsJsonObject(); break; }
-        if (order == null) throw new IllegalStateException("Không tìm thấy đơn trong hàng đợi.");
-        if (!order.has("shipper") || !order.get("shipper").getAsString().equalsIgnoreCase(shipper.getName()))
-            throw new IllegalStateException("Bạn chưa nhận đơn này.");
+    private void performDelivery(Player shipper, JsonObject order, JsonObject config) {
+        String id = order.get("id").getAsString();
+        if (processedOrders.contains(id)) { shipper.sendMessage("§cĐơn đã được đánh dấu xử lý, không giao lại."); return; }
+        if (!order.has("shipper") || order.get("shipper").isJsonNull() ||
+                !order.get("shipper").getAsString().equalsIgnoreCase(shipper.getName())) {
+            shipper.sendMessage("§cBạn chưa nhận đơn này."); return;
+        }
         String recipientName = order.get("recipient").getAsString();
         Player recipient = Bukkit.getPlayerExact(recipientName);
-        if (recipient == null) throw new IllegalStateException("Người nhận phải online để giao trong phiên bản đầu.");
+        if (recipient == null) { shipper.sendMessage("§cNgười nhận phải online trong phiên bản đầu."); return; }
         String mode = order.get("mode").getAsString();
         if (mode.equals("direct")) {
             double max = getConfig().getDouble("delivery.direct-distance", 5.0);
-            if (!recipient.getWorld().equals(shipper.getWorld()) || recipient.getLocation().distance(shipper.getLocation()) > max)
-                throw new IllegalStateException("Giao trực tiếp yêu cầu người nhận ở cùng thế giới và cách tối đa " + max + " block.");
+            if (!recipient.getWorld().equals(shipper.getWorld()) || recipient.getLocation().distance(shipper.getLocation()) > max) {
+                shipper.sendMessage("§cGiao trực tiếp yêu cầu người nhận cùng thế giới và cách tối đa " + max + " block."); return;
+            }
         }
         JsonArray items = order.getAsJsonArray("items");
-        if (items.size() != 1) throw new IllegalStateException("Đơn hiện chỉ hỗ trợ một stack vật phẩm; cần Owner kiểm tra.");
-        String encoded = items.get(0).getAsJsonObject().get("base64").getAsString();
-        ItemStack item = ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded));
-        if (recipient.getInventory().firstEmpty() == -1) throw new IllegalStateException("Túi đồ người nhận đã đầy.");
-        JsonObject config = request("GET", "/internal/delivery/config", null);
-        double total = order.get("total").getAsDouble();
-        if (economy == null) throw new IllegalStateException("Vault Economy chưa sẵn sàng.");
-        if (!economy.has(recipient, total)) throw new IllegalStateException("Người nhận không đủ xu. Cần " + total + " xu.");
-        processedOrders.add(id); saveProcessed();
-        var withdraw = economy.withdrawPlayer(recipient, total);
-        if (!withdraw.transactionSuccess()) { processedOrders.remove(id); saveProcessed(); throw new IllegalStateException("Không thể thu phí giao hàng."); }
+        if (items.size() != 1) { shipper.sendMessage("§cĐơn hiện chỉ hỗ trợ một stack vật phẩm; cần Owner kiểm tra."); return; }
+        ItemStack item;
         try {
-            recipient.getInventory().addItem(item);
-            int reward = config.get("shipperReward").getAsInt();
-            if (reward > 0) economy.depositPlayer(shipper, reward);
-            JsonObject body = new JsonObject(); body.addProperty("shipper", shipper.getName());
-            body.addProperty("status", mode.equals("direct") ? "awaiting_confirmation" : "delivered");
-            request("POST", "/internal/delivery/orders/" + id + "/status", body);
-            Bukkit.getScheduler().runTask(this, () -> {
-                shipper.sendMessage("§aĐã giao đơn #" + id + ". Thu phí " + (int) total + " xu.");
-                recipient.sendMessage("§aBạn đã nhận vật phẩm từ đơn #" + id + ".");
-                if (mode.equals("direct")) recipient.sendMessage("§eXác nhận: /giaohang xacnhan " + id);
-            });
-        } catch (Exception e) {
+            String encoded = items.get(0).getAsJsonObject().get("base64").getAsString();
+            item = ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded));
+        } catch (Exception ex) { shipper.sendMessage("§cDữ liệu vật phẩm không hợp lệ. Báo Owner kiểm tra đơn."); return; }
+        if (recipient.getInventory().firstEmpty() == -1) { shipper.sendMessage("§cTúi đồ người nhận đã đầy."); return; }
+        if (economy == null) { shipper.sendMessage("§cVault Economy chưa sẵn sàng."); return; }
+        double total = order.get("total").getAsDouble();
+        if (!economy.has(recipient, total)) { shipper.sendMessage("§cNgười nhận không đủ xu. Cần " + (int) total + " xu."); return; }
+
+        var withdraw = economy.withdrawPlayer(recipient, total);
+        if (!withdraw.transactionSuccess()) { shipper.sendMessage("§cKhông thể thu phí giao hàng."); return; }
+        Map<Integer, ItemStack> leftovers = recipient.getInventory().addItem(item);
+        if (!leftovers.isEmpty()) {
             economy.depositPlayer(recipient, total);
-            processedOrders.remove(id); saveProcessed();
-            throw e;
+            shipper.sendMessage("§cKhông thể chuyển đủ vật phẩm. Đã hoàn phí.");
+            return;
         }
+
+        // Persist the id before any later retry can transfer the same escrow twice.
+        processedOrders.add(id);
+        saveProcessed();
+        int reward = config.get("shipperReward").getAsInt();
+        if (reward > 0) economy.depositPlayer(shipper, reward);
+        JsonObject body = new JsonObject();
+        body.addProperty("shipper", shipper.getName());
+        body.addProperty("status", mode.equals("direct") ? "awaiting_confirmation" : "delivered");
+        shipper.sendMessage("§aĐã chuyển vật phẩm đơn #" + id + ". Đã thu " + (int) total + " xu.");
+        recipient.sendMessage("§aBạn đã nhận vật phẩm từ đơn #" + id + ".");
+        if (mode.equals("direct")) recipient.sendMessage("§eXác nhận nhận hàng: /giaohang xacnhan " + id);
+        async(shipper, () -> {
+            request("POST", "/internal/delivery/orders/" + id + "/status", body);
+            Bukkit.getScheduler().runTask(this, () -> shipper.sendMessage("§aĐã đồng bộ trạng thái đơn lên website."));
+        });
     }
 
     @Override public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
