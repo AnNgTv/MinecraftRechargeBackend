@@ -21,6 +21,8 @@
     "jsonwebtoken": "^9.0.3",
     "mysql2": "^3.22.4",
     "rcon-client": "^4.2.5",
+    "ssh2": "^1.16.0",
+    "basic-ftp": "^5.0.5",
     "discord.js": "^14.19.3"
   }
 }
