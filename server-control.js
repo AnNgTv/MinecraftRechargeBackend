@@ -75,14 +75,41 @@ async function sftpTarget(ctx,rel) {
   return resolved;
 }
 function mapError(err) {
-  if(['INVALID_PATH','PATH_OUTSIDE_ROOT','FILE_TOO_LARGE','FILE_ACCESS_NOT_CONFIGURED'].includes(err.message))return err.message;
+  const message=String(err?.message||''),code=String(err?.code||'');
+  if(['INVALID_PATH','PATH_OUTSIDE_ROOT','FILE_TOO_LARGE','FILE_ACCESS_NOT_CONFIGURED'].includes(message))return message;
+  if(['ECONNREFUSED','ECONNRESET'].includes(code))return 'FILE_CONNECTION_REFUSED';
+  if(['ENOTFOUND','EAI_AGAIN'].includes(code))return 'FILE_HOST_NOT_FOUND';
+  if(['ETIMEDOUT','ERR_SOCKET_TIMEOUT'].includes(code))return 'FILE_CONNECTION_TIMEOUT';
+  if(['EACCES','EPERM','SSH_FX_PERMISSION_DENIED'].includes(code)||/permission denied|not enough permissions/i.test(message))return 'FILE_PERMISSION_DENIED';
+  if(/authentication|login|password|530|auth fail/i.test(message))return 'FILE_AUTH_FAILED';
+  if(/no such file|not found|550/i.test(message))return 'FILE_NOT_FOUND';
   return 'REMOTE_FILE_OPERATION_FAILED';
+}
+function fileConfigMissing() {
+  const c=config(),missing=[];
+  if(!c.host)missing.push('SERVER_FILE_HOST');
+  if(!c.user)missing.push('SERVER_FILE_USER');
+  if(!c.password&&!c.privateKey)missing.push(c.protocol==='sftp'?'SERVER_FILE_PASSWORD hoặc SFTP_PRIVATE_KEY':'SERVER_FILE_PASSWORD');
+  return missing;
 }
 function registerServerControl(app, authenticateToken, requireWebsiteOwner, executeMcCommand) {
   const guard=[authenticateToken,requireWebsiteOwner];
   app.get('/api/admin/server/status',...guard,(req,res)=>{
-    const c=config();
-    res.json({status:'success',consoleConfigured:Boolean(process.env.RCON_HOST&&process.env.RCON_PORT&&process.env.RCON_PASSWORD),fileConfigured:configured(),protocol:configured()?c.protocol:null,note:configured()?null:'Chưa cấu hình thông tin SFTP/FTP trong biến môi trường backend.'});
+    const c=config(),missing=fileConfigMissing();
+    res.json({status:'success',consoleConfigured:Boolean(process.env.RCON_HOST&&process.env.RCON_PORT&&process.env.RCON_PASSWORD),fileConfigured:configured(),protocol:c.protocol,fileConfigMissing:missing,note:missing.length?'Thiếu cấu hình truy cập máy chủ tệp trong Environment của backend.':'Đã có đủ cấu hình; cần kiểm tra kết nối thực tế.'});
+  });
+  app.get('/api/admin/server/connection-test',...guard,async(req,res)=>{
+    try {
+      const result=await withRemote(async ctx=>{
+        if(ctx.type==='sftp'){const rows=await sftpCall(ctx.sftp,'readdir',ctx.root);return {protocol:'SFTP',rootReadable:true,items:rows.length};}
+        const rows=await ctx.client.list();return {protocol:ctx.type==='ftps'?'FTPS':'FTP',rootReadable:true,items:rows.length};
+      });
+      return res.json({status:'success',message:'Đã kết nối và đọc được thư mục gốc.',...result});
+    } catch(err) {
+      const reason=mapError(err);
+      console.error('[Server connection test]:',reason,err.code||'');
+      return res.status(reason==='FILE_ACCESS_NOT_CONFIGURED'?503:502).json({status:'error',code:reason,message:reason});
+    }
   });
   app.post('/api/admin/server/console',...guard,async(req,res)=>{
     const command=String(req.body?.command||'').trim();
