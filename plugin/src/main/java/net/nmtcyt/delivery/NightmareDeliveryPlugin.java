@@ -40,6 +40,8 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         Objects.requireNonNull(getCommand("shipper")).setExecutor(this);
         Objects.requireNonNull(getCommand("giaohang")).setTabCompleter(this);
         Objects.requireNonNull(getCommand("shipper")).setTabCompleter(this);
+        Objects.requireNonNull(getCommand("shop")).setExecutor(this);
+        Objects.requireNonNull(getCommand("shop")).setTabCompleter(this);
         if (backendUrl.isBlank() || pluginKey.isBlank() || pluginKey.equals("CHANGE_ME")) {
             getLogger().warning("Backend URL/plugin-key chưa được cấu hình. Delivery API sẽ không hoạt động.");
         }
@@ -105,6 +107,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (command.getName().equalsIgnoreCase("giaohang")) return handleDelivery(sender, args);
         if (command.getName().equalsIgnoreCase("shipper")) return handleShipper(sender, args);
+        if (command.getName().equalsIgnoreCase("shop")) return handleShop(sender, args);
         return true;
     }
 
@@ -165,7 +168,36 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
 
     private boolean handleShipper(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) { sender.sendMessage("Lệnh này chỉ dùng trong game."); return true; }
-        if (!player.hasPermission("nightmare.delivery.shipper")) { player.sendMessage("§cBạn không có quyền shipper."); return true; }
+        if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
+            player.sendMessage("§6§l[Shipper] §e/shipper apply <lý do> §7- nộp đơn");
+            player.sendMessage("§e/shipper status §7- xem trạng thái đơn");
+            player.sendMessage("§e/shipper queue | nhan <ID> | giao <ID> §7- dành cho Shipper đã duyệt");
+            return true;
+        }
+        if (args[0].equalsIgnoreCase("apply")) {
+            if (args.length < 2) { player.sendMessage("§eDùng: /shipper apply <lý do/kinh nghiệm>"); return true; }
+            String reason = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+            JsonObject body = new JsonObject(); body.addProperty("reason", reason);
+            async(player, () -> {
+                JsonObject result = request("POST", "/api/delivery/shipper/apply", body);
+                Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§a" + result.get("message").getAsString()));
+            });
+            return true;
+        }
+        if (args[0].equalsIgnoreCase("status")) {
+            async(player, () -> {
+                JsonObject result = request("GET", "/internal/delivery/shippers/" + player.getName(), null);
+                boolean approved = result.get("approved").getAsBoolean();
+                Bukkit.getScheduler().runTask(this, () -> player.sendMessage(approved
+                    ? "§aBạn đã được Owner duyệt làm Shipper."
+                    : "§eBạn chưa được cấp quyền Shipper. Hãy dùng /shipper apply <lý do> hoặc chờ Owner xét duyệt."));
+            });
+            return true;
+        }
+        if (!player.hasPermission("nightmare.delivery.shipper")) {
+            player.sendMessage("§cBạn chưa được Owner cấp tag Shipper. Dùng /shipper apply <lý do> để nộp đơn.");
+            return true;
+        }
         if (args.length == 0 || args[0].equalsIgnoreCase("queue")) {
             async(player, () -> {
                 JsonObject response = request("GET", "/internal/delivery/queue", null);
@@ -212,6 +244,52 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             return true;
         }
         player.sendMessage("§eDùng: /shipper queue | /shipper nhan <ID> | /shipper giao <ID>");
+        return true;
+    }
+
+    private boolean handleShop(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) { sender.sendMessage("Lệnh này chỉ dùng trong game."); return true; }
+        if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
+            player.sendMessage("§6§l[Cửa hàng đặc biệt] §e/shop add <giá> <tên sản phẩm>");
+            player.sendMessage("§7Owner cầm vật phẩm trên tay chính để đưa hàng vào kho.");
+            return true;
+        }
+        if (!args[0].equalsIgnoreCase("add") || args.length < 3) {
+            player.sendMessage("§eDùng: /shop add <giá> <tên sản phẩm>"); return true;
+        }
+        int price;
+        try { price = Integer.parseInt(args[1]); } catch (NumberFormatException ex) { price = -1; }
+        if (price < 1 || price > 100000000) { player.sendMessage("§cGiá phải từ 1 đến 100.000.000 xu."); return true; }
+        ItemStack held = player.getInventory().getItemInMainHand();
+        if (held.getType() == Material.AIR) { player.sendMessage("§cHãy cầm vật phẩm muốn đưa lên cửa hàng."); return true; }
+        ItemStack escrow = held.clone();
+        String name = String.join(" ", Arrays.copyOfRange(args, 2, args.length));
+        JsonObject item = new JsonObject();
+        item.addProperty("base64", Base64.getEncoder().encodeToString(escrow.serializeAsBytes()));
+        item.addProperty("material", escrow.getType().name());
+        item.addProperty("amount", escrow.getAmount());
+        JsonObject body = new JsonObject();
+        body.addProperty("owner", player.getName());
+        body.addProperty("name", name);
+        body.addProperty("description", "");
+        body.addProperty("price", price);
+        body.add("item", item);
+        player.getInventory().setItemInMainHand(new ItemStack(Material.AIR));
+        player.sendMessage("§eĐang gửi sản phẩm lên cửa hàng...");
+        async(player, () -> {
+            try {
+                JsonObject result = request("POST", "/internal/store/products", body);
+                JsonObject product = result.getAsJsonObject("product");
+                Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã đưa sản phẩm lên cửa hàng: §e" +
+                    product.get("name").getAsString() + " §7(ID: " + product.get("id").getAsString() + ")."));
+            } catch (Exception ex) {
+                Bukkit.getScheduler().runTask(this, () -> {
+                    Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
+                    leftovers.values().forEach(left -> player.getWorld().dropItemNaturally(player.getLocation(), left));
+                    player.sendMessage("§cKhông thể đăng sản phẩm. Vật phẩm đã được hoàn trả. " + ex.getMessage());
+                });
+            }
+        });
         return true;
     }
 
@@ -276,7 +354,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         if (command.getName().equalsIgnoreCase("giaohang") && args.length == 2)
             return List.of("direct", "automatic").stream().filter(s -> s.startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
         if (command.getName().equalsIgnoreCase("shipper") && args.length == 1)
-            return List.of("queue", "nhan", "giao").stream().filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
+            return List.of("help", "apply", "status", "queue", "nhan", "giao").stream().filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
         return Collections.emptyList();
     }
 }
