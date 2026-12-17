@@ -28,8 +28,8 @@ jobs:
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Plugins-0.1.0
+          name: Nightmare-Plugins-0.2.0
           path: |
-            plugin/build/libs/NightmareDelivery-0.1.0.jar
+            plugin/target/NightmareDelivery-0.2.0.jar
             court/build/libs/NightmareCourt-0.1.0.jar
           if-no-files-found: error
