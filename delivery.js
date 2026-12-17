@@ -405,8 +405,15 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             let permissionSynced = false;
             if (typeof executeMcCommand === 'function') {
                 try {
-                    await executeMcCommand(`lp user ${username} permission set nightmare.delivery.shipper ${action === 'approve' ? 'true' : 'false'}`);
-                    permissionSynced = true;
+                    const permissionResult = await executeMcCommand(`lp user ${username} permission set nightmare.delivery.shipper ${action === 'approve' ? 'true' : 'false'}`);
+                    const permissionOk = !/unknown command|not found|error:/i.test(String(permissionResult || ''));
+                    if (permissionOk) {
+                        const tagCommand = action === 'approve'
+                            ? `lp user ${username} meta setprefix 80 "&c[Shipper] "`
+                            : `lp user ${username} meta removeprefix 80`;
+                        const tagResult = await executeMcCommand(tagCommand);
+                        permissionSynced = !/unknown command|not found|error:/i.test(String(tagResult || ''));
+                    }
                 } catch (err) {
                     console.error('[Delivery] LuckPerms sync failed:', err.code || 'RCON_ERROR');
                 }
