@@ -336,6 +336,32 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         }
     });
 
+
+    app.post('/internal/delivery/shipper/apply', requirePluginKey, async (req, res) => {
+        const username = String(req.body?.username || '');
+        const reason = String(req.body?.reason || '').trim().slice(0, 500);
+        if (!validPlayerName(username) || reason.length < 10) {
+            return res.status(400).json({ status: 'error', message: 'Tên hoặc nội dung đơn đăng ký không hợp lệ.' });
+        }
+        try {
+            await ensureAccessSchema();
+            const [rows] = await pool.execute(
+                'SELECT status FROM nightmare_delivery_shipper_applications WHERE LOWER(username)=LOWER(?) LIMIT 1',
+                [username]
+            );
+            if (rows[0]?.status === 'approved') return res.status(409).json({ status: 'error', message: 'Bạn đã được cấp quyền Shipper.' });
+            if (rows[0]?.status === 'pending') return res.status(409).json({ status: 'error', message: 'Đơn của bạn đang chờ Owner xét duyệt.' });
+            await pool.execute(`INSERT INTO nightmare_delivery_shipper_applications (username,reason,status,reviewed_by,reviewed_at)
+                VALUES (?,?,'pending',NULL,NULL)
+                ON DUPLICATE KEY UPDATE reason=VALUES(reason),status='pending',reviewed_by=NULL,reviewed_at=NULL`,
+                [username, reason]);
+            return res.status(201).json({ status: 'success', message: 'Đã gửi đơn xin làm Shipper. Vui lòng chờ Owner xét duyệt.' });
+        } catch (err) {
+            console.error('[Delivery] Internal shipper application failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể gửi đơn lúc này.' });
+        }
+    });
+
     app.get('/api/delivery/shipper/status', authenticateToken, async (req, res) => {
         try {
             await ensureAccessSchema();
@@ -440,6 +466,57 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         } catch (err) {
             console.error('[Delivery] Store listing failed:', err.code || 'DB_ERROR');
             return res.status(503).json({ status: 'error', message: 'Cửa hàng hiện chưa khả dụng.' });
+        }
+    });
+
+
+    app.post('/api/store/products/:id/order', authenticateToken, async (req, res) => {
+        const buyer = String(req.user?.username || '');
+        if (!validPlayerName(buyer)) return res.status(400).json({ status: 'error', message: 'Tài khoản người mua không hợp lệ.' });
+        let conn;
+        try {
+            await ensureAccessSchema();
+            const settings = await getSettings();
+            if (!settings.enabled || !settings.automatic_enabled) {
+                return res.status(409).json({ status: 'error', message: 'Giao hàng tự động đang tạm tắt.' });
+            }
+            conn = await pool.getConnection();
+            await conn.beginTransaction();
+            const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_products WHERE id=? AND active=1 FOR UPDATE', [req.params.id]);
+            const product = rows[0];
+            if (!product || Number(product.stock) < 1) {
+                await conn.rollback();
+                return res.status(404).json({ status: 'error', message: 'Sản phẩm đã hết hàng hoặc không còn được bán.' });
+            }
+            if (String(product.owner_username).toLowerCase() === buyer.toLowerCase()) {
+                await conn.rollback();
+                return res.status(400).json({ status: 'error', message: 'Bạn không thể tự mua sản phẩm của mình.' });
+            }
+            const item = JSON.parse(product.item_payload);
+            item.storePrice = Number(product.price);
+            item.storeOwner = product.owner_username;
+            const [feeRows] = await conn.query('SELECT base_fee FROM nightmare_delivery_settings WHERE setting_id=1 LIMIT 1');
+            const baseFee = Number(feeRows[0]?.base_fee || 200);
+            const total = baseFee + Number(product.price);
+            const orderId = crypto.randomUUID();
+            const reference = 'store:' + product.id + ':' + orderId;
+            await conn.execute('UPDATE nightmare_delivery_products SET stock=0,active=0 WHERE id=?', [product.id]);
+            await conn.execute(`INSERT INTO nightmare_delivery_orders
+                (id,sender_username,recipient_username,delivery_mode,status,item_payload,item_summary,base_fee,tip,total_fee,plugin_reference)
+                VALUES (?,?,?,'automatic','waiting_shipper',?,?,?,0,?,?)`,
+                [orderId,product.owner_username,buyer,JSON.stringify([item]),product.item_summary,baseFee,total,reference]);
+            await conn.execute('INSERT INTO nightmare_delivery_events (order_id,actor,event_type,details) VALUES (?,?,?,?)',
+                [orderId,buyer,'store_purchase',`product=${product.id};price=${product.price}`]);
+            await conn.commit();
+            return res.status(201).json({ status: 'success', order: { id:orderId, productId:product.id,
+                productName:product.name, itemSummary:product.item_summary, itemPrice:Number(product.price),
+                deliveryFee:baseFee, total, status:'waiting_shipper' } });
+        } catch (err) {
+            if (conn) { try { await conn.rollback(); } catch {} }
+            console.error('[Delivery] Store order failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Không thể tạo đơn mua hàng lúc này.' });
+        } finally {
+            if (conn) conn.release();
         }
     });
 
