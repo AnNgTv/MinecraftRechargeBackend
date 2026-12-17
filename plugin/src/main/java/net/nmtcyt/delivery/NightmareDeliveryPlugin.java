@@ -7,6 +7,10 @@ import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.*;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -19,12 +23,13 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
-public final class NightmareDeliveryPlugin extends JavaPlugin implements CommandExecutor, TabCompleter {
+public final class NightmareDeliveryPlugin extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
     private final Gson gson = new Gson();
     private HttpClient http;
     private Economy economy;
     private File processedFile;
     private final Set<String> processedOrders = new HashSet<>();
+    private final Map<UUID, PermissionAttachment> shipperAttachments = new HashMap<>();
     private String backendUrl;
     private String pluginKey;
 
@@ -42,11 +47,42 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         Objects.requireNonNull(getCommand("shipper")).setTabCompleter(this);
         Objects.requireNonNull(getCommand("shop")).setExecutor(this);
         Objects.requireNonNull(getCommand("shop")).setTabCompleter(this);
+        getServer().getPluginManager().registerEvents(this, this);
+        getServer().getScheduler().runTaskTimer(this, () -> Bukkit.getOnlinePlayers().forEach(this::refreshShipperTag), 20L, 1200L);
         if (backendUrl.isBlank() || pluginKey.isBlank() || pluginKey.equals("CHANGE_ME")) {
             getLogger().warning("Backend URL/plugin-key chưa được cấu hình. Delivery API sẽ không hoạt động.");
         }
         if (economy == null) getLogger().warning("Không tìm thấy Vault Economy. Giao hàng sẽ bị khóa để tránh chuyển item không thanh toán.");
         getLogger().info("NightmareDelivery enabled.");
+    }
+
+    @EventHandler
+    public void onPlayerJoin(PlayerJoinEvent event) {
+        refreshShipperTag(event.getPlayer());
+    }
+
+    private void refreshShipperTag(Player player) {
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                JsonObject result = request("GET", "/internal/delivery/shippers/" + player.getName(), null);
+                boolean approved = result.get("approved").getAsBoolean();
+                Bukkit.getScheduler().runTask(this, () -> {
+                    if (!player.isOnline()) return;
+                    PermissionAttachment current = shipperAttachments.get(player.getUniqueId());
+                    if (approved && current == null) {
+                        shipperAttachments.put(player.getUniqueId(),
+                            player.addAttachment(this, "nightmare.delivery.shipper", true));
+                        player.sendMessage("§c[Shipper] §aQuyền Shipper đã được đồng bộ.");
+                    } else if (!approved && current != null) {
+                        player.removeAttachment(current);
+                        shipperAttachments.remove(player.getUniqueId());
+                        player.sendMessage("§c[Shipper] §eQuyền Shipper không còn hiệu lực.");
+                    }
+                });
+            } catch (Exception ignored) {
+                // Backend outages must not grant or revoke permissions.
+            }
+        });
     }
 
     private boolean setupEconomy() {
