@@ -424,7 +424,8 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         if (!validPlayerName(username)) return res.status(400).json({ status: 'error', message: 'Tên người chơi không hợp lệ.' });
         try {
             const approved = await isApprovedShipper(username);
-            return res.json({ status: 'success', username, approved });
+            const [rows] = await pool.execute('SELECT status FROM nightmare_delivery_shipper_applications WHERE LOWER(username)=LOWER(?) LIMIT 1', [username]);
+            return res.json({ status: 'success', username, approved, applicationStatus: rows[0]?.status || null });
         } catch (err) {
             console.error('[Delivery] Internal shipper check failed:', err.code || 'DB_ERROR');
             return res.status(503).json({ status: 'error', message: 'Không kiểm tra được quyền Shipper.' });
