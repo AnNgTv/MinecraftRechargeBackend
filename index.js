@@ -1162,7 +1162,7 @@ const { registerPayments } = require('./payments');
 
 const { registerDelivery } = require('./delivery');
 const { registerServerControl } = require('./server-control');
-registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, requirePluginKey);
+registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, requirePluginKey, executeMcCommand, username => configuredUsernames('OWNER_USERNAMES','NEWS_OWNER_USERNAMES').includes(String(username || '').trim().toLowerCase()));
 registerServerControl(app, authenticateToken, requireWebsiteOwner, executeMcCommand);
 
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
