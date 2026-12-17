@@ -154,6 +154,7 @@ function registerServerControl(app, authenticateToken, requireWebsiteOwner, exec
           await ctx.client.downloadTo(oldStream,name);
           if(oldSize<=MAX_BYTES){
             const backupName=Date.now()+'-'+crypto.randomBytes(4).toString('hex')+'-'+name;
+            await ctx.client.cd(rootPwd);
             await ctx.client.ensureDir('.nmtcyt-backups');
             await ctx.client.uploadFrom(Readable.from(Buffer.concat(oldChunks)),backupName);
             backupPath='.nmtcyt-backups/'+backupName;
