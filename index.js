@@ -1161,7 +1161,9 @@ registerSupport(app, pool, authenticateToken);
 const { registerPayments } = require('./payments');
 
 const { registerDelivery } = require('./delivery');
+const { registerServerControl } = require('./server-control');
 registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, requirePluginKey);
+registerServerControl(app, authenticateToken, requireWebsiteOwner, executeMcCommand);
 
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
     .then(() => console.log('Payment order schema ready'))
