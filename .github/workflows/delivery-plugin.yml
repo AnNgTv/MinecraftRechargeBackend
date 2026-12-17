@@ -5,6 +5,8 @@ on:
     paths:
       - "plugin/**"
       - "court/**"
+      - "delivery.js"
+      - "index.js"
       - ".github/workflows/delivery-plugin.yml"
   pull_request:
     paths:
@@ -23,6 +25,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Check backend JavaScript syntax
+        run: node --check index.js && node --check delivery.js
       - name: Build plugins
         run: mvn -B -f plugin/pom.xml clean package && gradle --no-daemon -p court clean build
       - name: Upload plugin JAR
