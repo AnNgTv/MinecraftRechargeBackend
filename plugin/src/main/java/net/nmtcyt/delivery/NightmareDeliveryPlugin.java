@@ -177,9 +177,9 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         if (args[0].equalsIgnoreCase("apply")) {
             if (args.length < 2) { player.sendMessage("§eDùng: /shipper apply <lý do/kinh nghiệm>"); return true; }
             String reason = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
-            JsonObject body = new JsonObject(); body.addProperty("reason", reason);
+            JsonObject body = new JsonObject(); body.addProperty("username", player.getName()); body.addProperty("reason", reason);
             async(player, () -> {
-                JsonObject result = request("POST", "/api/delivery/shipper/apply", body);
+                JsonObject result = request("POST", "/internal/delivery/shipper/apply", body);
                 Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§a" + result.get("message").getAsString()));
             });
             return true;
@@ -188,9 +188,14 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             async(player, () -> {
                 JsonObject result = request("GET", "/internal/delivery/shippers/" + player.getName(), null);
                 boolean approved = result.get("approved").getAsBoolean();
-                Bukkit.getScheduler().runTask(this, () -> player.sendMessage(approved
-                    ? "§aBạn đã được Owner duyệt làm Shipper."
-                    : "§eBạn chưa được cấp quyền Shipper. Hãy dùng /shipper apply <lý do> hoặc chờ Owner xét duyệt."));
+                String status = result.has("applicationStatus") && !result.get("applicationStatus").isJsonNull() ? result.get("applicationStatus").getAsString() : "none";
+                String message = approved ? "§aĐã được Owner duyệt làm Shipper." : switch (status) {
+                    case "pending" -> "§eĐơn đang chờ Owner xét duyệt.";
+                    case "rejected" -> "§cĐơn trước đã bị từ chối. Bạn có thể nộp lại đơn mới.";
+                    case "revoked" -> "§cQuyền Shipper đã bị Owner thu hồi.";
+                    default -> "§7Chưa có đơn đăng ký. Dùng /shipper apply <lý do>.";
+                };
+                Bukkit.getScheduler().runTask(this, () -> player.sendMessage(message));
             });
             return true;
         }
@@ -338,6 +343,14 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         }
         int reward = config.get("shipperReward").getAsInt();
         if (reward > 0) economy.depositPlayer(shipper, reward);
+        JsonObject deliveredItem = items.get(0).getAsJsonObject();
+        if (deliveredItem.has("storePrice") && deliveredItem.has("storeOwner")) {
+            int storePrice = deliveredItem.get("storePrice").getAsInt();
+            String storeOwner = deliveredItem.get("storeOwner").getAsString();
+            if (storePrice > 0 && storeOwner.matches("[A-Za-z0-9_]{3,16}")) {
+                economy.depositPlayer(Bukkit.getOfflinePlayer(storeOwner), storePrice);
+            }
+        }
         JsonObject body = new JsonObject();
         body.addProperty("shipper", shipper.getName());
         body.addProperty("status", mode.equals("direct") ? "awaiting_confirmation" : "delivered");
@@ -355,6 +368,8 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             return List.of("direct", "automatic").stream().filter(s -> s.startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
         if (command.getName().equalsIgnoreCase("shipper") && args.length == 1)
             return List.of("help", "apply", "status", "queue", "nhan", "giao").stream().filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
+        if (command.getName().equalsIgnoreCase("shop") && args.length == 1)
+            return List.of("help", "add").stream().filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
         return Collections.emptyList();
     }
 }
