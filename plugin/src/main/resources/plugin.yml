@@ -15,4 +15,4 @@ permissions:
   nightmare.delivery.use:
     default: true
   nightmare.delivery.shipper:
-    default: op
+    default: false
