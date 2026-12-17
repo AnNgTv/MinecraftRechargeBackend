@@ -236,7 +236,7 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                 await conn.beginTransaction();
                 const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_orders WHERE id=? FOR UPDATE', [req.params.id]);
                 const order = rows[0];
-                if (!order || String(order.shipper_username || '').toLowerCase() !== shipper.toLowerCase()) {
+                if (!order || String(order.shipper_username || '').toLowerCase() !== shipper.toLowerCase() || !await isApprovedShipper(shipper)) {
                     await conn.rollback();
                     return res.status(403).json({ status: 'error', message: 'Bạn không phải shipper của đơn này.' });
                 }
@@ -450,7 +450,7 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             await pool.execute(`INSERT INTO nightmare_delivery_products
                 (id,name,description,item_payload,item_summary,price,stock,active,owner_username)
                 VALUES (?,?,?,?,?,?,?,1,?)`,
-                [id,name,description,JSON.stringify(item),summary,price,Number(item.amount),owner]);
+                [id,name,description,JSON.stringify(item),summary,price,1,owner]);
             return res.status(201).json({ status: 'success', product: { id,name,description,itemSummary:summary,price,stock:Number(item.amount),active:true } });
         } catch (err) {
             console.error('[Delivery] Store product create failed:', err.code || 'DB_ERROR');
@@ -536,8 +536,7 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         const price = req.body?.price == null ? null : safeInt(req.body.price, -1);
         const stock = req.body?.stock == null ? null : safeInt(req.body.stock, -1);
         const active = req.body?.active;
-        if ((price !== null && (price < 1 || price > 100000000)) ||
-            (stock !== null && (stock < 0 || stock > 1000000)) ||
+        if ((price !== null && (price < 1 || price > 100000000)) || stock !== null ||
             (active !== undefined && typeof active !== 'boolean')) {
             return res.status(400).json({ status: 'error', message: 'Giá, số lượng hoặc trạng thái không hợp lệ.' });
         }
@@ -546,8 +545,8 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             const [rows] = await pool.execute('SELECT id FROM nightmare_delivery_products WHERE id=? LIMIT 1', [req.params.id]);
             if (!rows.length) return res.status(404).json({ status: 'error', message: 'Không tìm thấy sản phẩm.' });
             await pool.execute(`UPDATE nightmare_delivery_products SET
-                price=COALESCE(?,price),stock=COALESCE(?,stock),active=COALESCE(?,active) WHERE id=?`,
-                [price,stock,active === undefined ? null : (active ? 1 : 0),req.params.id]);
+                price=COALESCE(?,price),active=COALESCE(?,active) WHERE id=?`,
+                [price,active === undefined ? null : (active ? 1 : 0),req.params.id]);
             return res.json({ status: 'success', message: 'Đã cập nhật sản phẩm.' });
         } catch (err) {
             console.error('[Delivery] Store product update failed:', err.code || 'DB_ERROR');
