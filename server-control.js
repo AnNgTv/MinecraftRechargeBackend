@@ -144,11 +144,26 @@ function registerServerControl(app, authenticateToken, requireWebsiteOwner, exec
           }catch(e){if(e.message==='INVALID_PATH'||e.message==='FILE_TOO_LARGE')throw e;if(!['ENOENT','NO_SUCH_FILE'].includes(e.code)&&!String(e.message).includes('No such file'))throw e;}
           await sftpWrite(ctx.sftp,target,Buffer.from(content,'utf8'));return backupPath;
         }
-        const parent=path.posix.dirname(rel),name=path.posix.basename(rel);if(parent!=='.')await ctx.client.cd(parent);
+        const parent=path.posix.dirname(rel),name=path.posix.basename(rel);
+        const rootPwd=await ctx.client.pwd();
+        if(parent!=='.')await ctx.client.cd(parent);
         const oldStream=new PassThrough(),oldChunks=[];let oldSize=0;
         oldStream.on('data',b=>{oldSize+=b.length;if(oldSize<=MAX_BYTES)oldChunks.push(b)});
         let backupPath=null;
-        try{await ctx.client.downloadTo(oldStream,name);if(oldSize<=MAX_BYTES){await ctx.client.ensureDir('.nmtcyt-backups');await ctx.client.uploadFrom(Readable.from(Buffer.concat(oldChunks)),'.nmtcyt-backups/'+Date.now()+'-'+name);backupPath='.nmtcyt-backups/'+Date.now()+'-'+name;}}catch{}
+        try{
+          await ctx.client.downloadTo(oldStream,name);
+          if(oldSize<=MAX_BYTES){
+            const backupName=Date.now()+'-'+crypto.randomBytes(4).toString('hex')+'-'+name;
+            await ctx.client.ensureDir('.nmtcyt-backups');
+            await ctx.client.uploadFrom(Readable.from(Buffer.concat(oldChunks)),backupName);
+            backupPath='.nmtcyt-backups/'+backupName;
+          }
+        }catch(err){
+          if(err.code!=='550'&&!String(err.message||'').includes('550'))throw err;
+        }finally{
+          await ctx.client.cd(rootPwd);
+          if(parent!=='.')await ctx.client.cd(parent);
+        }
         await ctx.client.uploadFrom(Readable.from(Buffer.from(content,'utf8')),name);return backupPath;
       });
       res.json({status:'success',message:'Đã lưu tệp.',backup});
