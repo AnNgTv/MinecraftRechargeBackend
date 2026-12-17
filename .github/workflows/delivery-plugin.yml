@@ -24,10 +24,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: maven
       - uses: gradle/actions/setup-gradle@v4
       - name: Check backend JavaScript syntax
         run: node --check index.js && node --check delivery.js
-      - name: Build plugins
+      - name: Build NightmareDelivery (Maven) and NightmareCourt (Gradle)
         run: mvn -B -f plugin/pom.xml clean package && gradle --no-daemon -p court clean build
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
