@@ -83,20 +83,22 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
     }
 
     private void refreshShipperTag(Player player) {
+        final String username = player.getName();
+        final UUID playerId = player.getUniqueId();
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                JsonObject result = request("GET", "/internal/delivery/shippers/" + player.getName(), null);
+                JsonObject result = request("GET", "/internal/delivery/shippers/" + username, null);
                 boolean approved = result.get("approved").getAsBoolean();
                 Bukkit.getScheduler().runTask(this, () -> {
                     if (!player.isOnline()) return;
-                    PermissionAttachment current = shipperAttachments.get(player.getUniqueId());
+                    PermissionAttachment current = shipperAttachments.get(playerId);
                     if (approved && current == null) {
-                        shipperAttachments.put(player.getUniqueId(),
+                        shipperAttachments.put(playerId,
                             player.addAttachment(this, "nightmare.delivery.shipper", true));
                         player.sendMessage("§c[Shipper] §aQuyền Shipper đã được đồng bộ.");
                     } else if (!approved && current != null) {
                         player.removeAttachment(current);
-                        shipperAttachments.remove(player.getUniqueId());
+                        shipperAttachments.remove(playerId);
                         player.sendMessage("§c[Shipper] §eQuyền Shipper không còn hiệu lực.");
                     }
                 });
