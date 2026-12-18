@@ -7,7 +7,7 @@ Plugin hỗ trợ tổ chức phiên tòa trên Paper 1.20.6, Java 21.
 gradle --no-daemon -p court clean build
 ```
 
-JAR: `court/build/libs/NightmareCourt-0.1.0.jar`
+JAR: `court/build/libs/NightmareCourt-0.2.0.jar`
 
 ## Lệnh
 - `/court open <tên vụ việc>` mở phiên tòa (Owner).
