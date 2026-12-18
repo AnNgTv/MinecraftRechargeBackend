@@ -38,8 +38,16 @@ public final class NightmareCourtPlugin extends JavaPlugin implements CommandExe
             }
         }
         records = YamlConfiguration.loadConfiguration(recordsFile);
+        String interruptedId = records.getString("activeCaseId", "");
+        if (!interruptedId.isBlank() && "OPEN".equalsIgnoreCase(records.getString("cases." + interruptedId + ".state", ""))) {
+            records.set("cases." + interruptedId + ".state", "INTERRUPTED_BY_RESTART");
+            records.set("cases." + interruptedId + ".closedAt", Instant.now().toString());
+            records.set("activeCaseId", null);
+            try { records.save(recordsFile); }
+            catch (IOException ex) { getLogger().severe("Không thể đánh dấu phiên tòa bị gián đoạn: " + ex.getMessage()); }
+        }
         getCommand("court").setExecutor(this);
-        getLogger().info("NightmareCourt 0.1.0 đã bật.");
+        getLogger().info("NightmareCourt 0.2.0 đã bật.");
     }
 
     @Override
@@ -47,7 +55,9 @@ public final class NightmareCourtPlugin extends JavaPlugin implements CommandExe
         if (open) {
             saveField("state", "INTERRUPTED_BY_RESTART");
             saveField("closedAt", Instant.now().toString());
+            records.set("activeCaseId", null);
             saveRecords();
+            open = false;
         }
     }
 
@@ -126,6 +136,7 @@ public final class NightmareCourtPlugin extends JavaPlugin implements CommandExe
             saveField("openedAt", Instant.now().toString());
             saveField("openedBy", sender.getName());
             saveField("state", "OPEN");
+            records.set("activeCaseId", caseId);
             saveRecords();
             broadcast("&c⚖ PHIÊN TÒA ĐÃ MỞ: &f" + caseTitle);
             Bukkit.getOnlinePlayers().forEach(p -> p.sendTitle(color("&4⚖ PHIÊN TÒA"), color("&f" + caseTitle), 10, 70, 20));
@@ -165,6 +176,7 @@ public final class NightmareCourtPlugin extends JavaPlugin implements CommandExe
             if (!requireOpen(sender)) return true;
             saveField("state", "CLOSED");
             saveField("closedAt", Instant.now().toString());
+            records.set("activeCaseId", null);
             saveField("closedBy", sender.getName());
             saveRecords();
             broadcast("&c⚖ PHIÊN TÒA ĐÃ KẾT THÚC: &f" + caseTitle);
