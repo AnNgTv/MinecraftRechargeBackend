@@ -36,5 +36,5 @@ jobs:
           name: Nightmare-Plugins-0.3.0
           path: |
             plugin/target/NightmareDelivery-0.3.0.jar
-            court/build/libs/NightmareCourt-0.1.0.jar
+            court/build/libs/NightmareCourt-0.2.0.jar
           if-no-files-found: error
