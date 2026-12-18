@@ -200,12 +200,19 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         const shipper = String(req.body?.shipper || '');
         if (!validPlayerName(shipper)) return res.status(400).json({ status: 'error', message: 'Shipper không hợp lệ.' });
         try {
-            await ensureSchema();
+            await ensureAccessSchema();
             const conn = await pool.getConnection();
             try {
                 await conn.beginTransaction();
                 const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_orders WHERE id=? FOR UPDATE', [req.params.id]);
-                if (!await isApprovedShipper(shipper)) { await conn.rollback(); return res.status(403).json({ status: 'error', message: 'Tài khoản chưa được Owner duyệt làm Shipper.' }); }
+                const [shipperRows] = await conn.execute(
+                    'SELECT status FROM nightmare_delivery_shipper_applications WHERE LOWER(username)=LOWER(?) FOR UPDATE',
+                    [shipper]
+                );
+                if (shipperRows[0]?.status !== 'approved') {
+                    await conn.rollback();
+                    return res.status(403).json({ status: 'error', message: 'Tài khoản chưa được Owner duyệt làm Shipper.' });
+                }
                 if (!rows.length || rows[0].status !== 'waiting_shipper') {
                     await conn.rollback();
                     return res.status(409).json({ status: 'error', message: 'Đơn đã được nhận hoặc không còn tồn tại.' });
@@ -230,13 +237,18 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             return res.status(400).json({ status: 'error', message: 'Trạng thái không hợp lệ.' });
         }
         try {
-            await ensureSchema();
+            await ensureAccessSchema();
             const conn = await pool.getConnection();
             try {
                 await conn.beginTransaction();
                 const [rows] = await conn.execute('SELECT * FROM nightmare_delivery_orders WHERE id=? FOR UPDATE', [req.params.id]);
                 const order = rows[0];
-                if (!order || String(order.shipper_username || '').toLowerCase() !== shipper.toLowerCase() || !await isApprovedShipper(shipper)) {
+                const [shipperRows] = await conn.execute(
+                    'SELECT status FROM nightmare_delivery_shipper_applications WHERE LOWER(username)=LOWER(?) FOR UPDATE',
+                    [shipper]
+                );
+                if (!order || String(order.shipper_username || '').toLowerCase() !== shipper.toLowerCase() ||
+                    shipperRows[0]?.status !== 'approved') {
                     await conn.rollback();
                     return res.status(403).json({ status: 'error', message: 'Bạn không phải shipper của đơn này.' });
                 }
