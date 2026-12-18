@@ -10,6 +10,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.RegisteredServiceProvider;
@@ -59,6 +60,26 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         refreshShipperTag(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        PermissionAttachment attachment = shipperAttachments.remove(event.getPlayer().getUniqueId());
+        if (attachment != null) {
+            event.getPlayer().removeAttachment(attachment);
+        }
+    }
+
+    @Override
+    public void onDisable() {
+        for (Map.Entry<UUID, PermissionAttachment> entry : shipperAttachments.entrySet()) {
+            Player player = Bukkit.getPlayer(entry.getKey());
+            if (player != null) {
+                try { player.removeAttachment(entry.getValue()); }
+                catch (IllegalArgumentException ignored) { }
+            }
+        }
+        shipperAttachments.clear();
     }
 
     private void refreshShipperTag(Player player) {
