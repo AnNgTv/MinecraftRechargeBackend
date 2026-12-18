@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>net.nmtcyt</groupId>
   <artifactId>NightmareDelivery</artifactId>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
   <packaging>jar</packaging>
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
@@ -18,7 +18,7 @@
     <dependency><groupId>com.github.MilkBowl</groupId><artifactId>VaultAPI</artifactId><version>1.7</version><scope>provided</scope></dependency>
   </dependencies>
   <build>
-    <finalName>NightmareDelivery-0.2.0</finalName>
+    <finalName>NightmareDelivery-0.3.0</finalName>
     <plugins>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version>
         <configuration><release>21</release><encoding>UTF-8</encoding></configuration>
