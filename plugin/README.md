@@ -7,7 +7,7 @@ Dùng Maven:
 ```bash
 mvn -B clean package
 ```
-JAR: `target/NightmareDelivery-0.2.0.jar`
+JAR: `target/NightmareDelivery-0.3.0.jar`
 
 ## Cài đặt
 1. Cài Vault và plugin Economy tương thích Vault.
