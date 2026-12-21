@@ -323,6 +323,10 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             INDEX idx_delivery_products_active (active, created_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+        const [referenceColumns] = await pool.query("SHOW COLUMNS FROM nightmare_delivery_products LIKE 'plugin_reference'");
+        if (!referenceColumns.length) await pool.query("ALTER TABLE nightmare_delivery_products ADD COLUMN plugin_reference VARCHAR(80) NULL");
+        const [referenceIndexes] = await pool.query("SHOW INDEX FROM nightmare_delivery_products WHERE Key_name='uq_delivery_product_reference'");
+        if (!referenceIndexes.length) await pool.query("ALTER TABLE nightmare_delivery_products ADD UNIQUE KEY uq_delivery_product_reference (plugin_reference)");
     }
     async function isApprovedShipper(username) {
         await ensureAccessSchema();
@@ -476,8 +480,9 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         const description = String(req.body?.description || '').trim().slice(0, 500);
         const item = req.body?.item;
         const price = safeInt(req.body?.price, -1);
+        const reference = String(req.body?.pluginReference || '').slice(0, 80);
         if (!configuredOwner(owner) || name.length < 2 || !item || !validProductPayload(JSON.stringify(item)) ||
-            price < 1 || price > 100000000) {
+            !reference || price < 1 || price > 100000000) {
             return res.status(403).json({ status: 'error', message: 'Chỉ Owner mới được đăng sản phẩm hợp lệ.' });
         }
         try {
@@ -485,13 +490,29 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             const id = crypto.randomUUID();
             const summary = String(item.amount) + 'x ' + String(item.material || 'ITEM').slice(0, 32);
             await pool.execute(`INSERT INTO nightmare_delivery_products
-                (id,name,description,item_payload,item_summary,price,stock,active,owner_username)
-                VALUES (?,?,?,?,?,?,?,1,?)`,
-                [id,name,description,JSON.stringify(item),summary,price,1,owner]);
+                (id,name,description,item_payload,item_summary,price,stock,active,owner_username,plugin_reference)
+                VALUES (?,?,?,?,?,?,?,1,?,?)`,
+                [id,name,description,JSON.stringify(item),summary,price,1,owner,reference]);
             return res.status(201).json({ status: 'success', product: { id,name,description,itemSummary:summary,price,stock:Number(item.amount),active:true } });
         } catch (err) {
+            if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ status: 'error', message: 'Sản phẩm theo mã tham chiếu này đã được tạo.' });
             console.error('[Delivery] Store product create failed:', err.code || 'DB_ERROR');
             return res.status(503).json({ status: 'error', message: 'Không thể đưa sản phẩm lên cửa hàng.' });
+        }
+    });
+
+    app.get('/internal/store/products/by-reference/:reference', requirePluginKey, async (req, res) => {
+        const reference = String(req.params.reference || '').slice(0, 80);
+        if (!reference) return res.status(400).json({ status: 'error', message: 'Missing product reference.' });
+        try {
+            await ensureAccessSchema();
+            const [rows] = await pool.execute('SELECT id,name,description,item_summary,price,stock,active FROM nightmare_delivery_products WHERE plugin_reference=? LIMIT 1', [reference]);
+            if (!rows.length) return res.json({ status: 'success', found: false });
+            const p = rows[0];
+            return res.json({ status: 'success', found: true, product: { id:p.id,name:p.name,description:p.description,itemSummary:p.item_summary,price:Number(p.price),stock:Number(p.stock),active:Boolean(p.active) }});
+        } catch (err) {
+            console.error('[Delivery] Product reference reconciliation failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Could not reconcile store product.' });
         }
     });
 
