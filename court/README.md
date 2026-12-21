@@ -9,6 +9,10 @@ gradle --no-daemon -p court clean build
 
 JAR: `court/build/libs/NightmareCourt-0.2.0.jar`
 
+## Quyền Owner
+- Khuyến nghị điền UUID của Owner vào `plugins/NightmareCourt/config.yml` (`owner-uuid`).
+- Nếu để trống, chỉ người được cấp `nightmarecourt.owner` qua LuckPerms mới có quyền quản lý; quyền này mặc định bị tắt.
+
 ## Lệnh
 - `/court open <tên vụ việc>` mở phiên tòa (Owner).
 - `/court invite <người chơi>` cho phép người chơi phát biểu (Owner).
