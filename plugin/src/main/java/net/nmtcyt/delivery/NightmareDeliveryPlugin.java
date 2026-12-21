@@ -219,8 +219,16 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
                 // Reconcile by the stable pluginReference before ever returning escrow.
                 try {
                     JsonObject existing = request("GET", "/internal/delivery/orders/by-reference/" + reference, null);
-                    String id = existing.getAsJsonObject("order").get("id").getAsString();
-                    Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐơn §e#" + id + "§a đã được tạo và xác nhận lại sau lỗi kết nối."));
+                    if (existing.has("found") && existing.get("found").getAsBoolean()) {
+                        String id = existing.getAsJsonObject("order").get("id").getAsString();
+                        Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐơn §e#" + id + "§a đã được tạo và xác nhận lại sau lỗi kết nối."));
+                    } else {
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
+                            leftovers.values().forEach(itemLeft -> player.getWorld().dropItemNaturally(player.getLocation(), itemLeft));
+                            player.sendMessage("§cBackend xác nhận chưa tạo đơn. Vật phẩm đã được hoàn trả.");
+                        });
+                    }
                 } catch (Exception lookupError) {
                     String lookupMessage = lookupError.getMessage() == null ? "" : lookupError.getMessage();
                     if (lookupMessage.contains("HTTP 404")) {
