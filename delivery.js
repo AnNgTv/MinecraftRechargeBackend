@@ -161,8 +161,8 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                 'SELECT * FROM nightmare_delivery_orders WHERE plugin_reference=? LIMIT 1',
                 [reference]
             );
-            if (!rows.length) return res.status(404).json({ status: 'error', message: 'Order reference not found.' });
-            return res.json({ status: 'success', order: rowToOrder(rows[0]) });
+            if (!rows.length) return res.json({ status: 'success', found: false });
+            return res.json({ status: 'success', found: true, order: rowToOrder(rows[0]) });
         } catch (err) {
             console.error('[Delivery] Reference reconciliation failed:', err.code || 'DB_ERROR');
             return res.status(503).json({ status: 'error', message: 'Could not reconcile delivery order.' });
