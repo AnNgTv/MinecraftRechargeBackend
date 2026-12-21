@@ -85,6 +85,14 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                     INDEX idx_delivery_queue (status, created_at),
                     UNIQUE KEY uq_delivery_plugin_reference (plugin_reference)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+                const [orderReferenceColumns] = await pool.query("SHOW COLUMNS FROM nightmare_delivery_orders LIKE 'plugin_reference'");
+                if (!orderReferenceColumns.length) {
+                    await pool.query("ALTER TABLE nightmare_delivery_orders ADD COLUMN plugin_reference VARCHAR(80) NULL");
+                }
+                const [orderReferenceIndexes] = await pool.query("SHOW INDEX FROM nightmare_delivery_orders WHERE Key_name='uq_delivery_plugin_reference'");
+                if (!orderReferenceIndexes.length) {
+                    await pool.query("ALTER TABLE nightmare_delivery_orders ADD UNIQUE KEY uq_delivery_plugin_reference (plugin_reference)");
+                }
                 await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_delivery_events (
                     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                     order_id CHAR(36) NOT NULL,
@@ -134,6 +142,13 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             const maxTip = Number(settings.max_tip);
             if (tip < 0 || tip > maxTip) {
                 return res.status(400).json({ status: 'error', message: `Tiền tip phải từ 0 đến ${maxTip} xu.` });
+            }
+            const [existingRows] = await pool.execute(
+                'SELECT * FROM nightmare_delivery_orders WHERE plugin_reference=? LIMIT 1',
+                [reference]
+            );
+            if (existingRows.length) {
+                return res.json({ status: 'success', order: rowToOrder(existingRows[0]), reused: true });
             }
             const id = crypto.randomUUID();
             const total = baseFee + tip;
@@ -191,7 +206,16 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                 SET status='delivered',confirmed_at=NOW()
                 WHERE id=? AND LOWER(recipient_username)=LOWER(?) AND status='awaiting_confirmation'`,
                 [req.params.id, recipient]);
-            if (!result.affectedRows) return res.status(409).json({ status: 'error', message: 'Đơn chưa sẵn sàng xác nhận.' });
+            if (!result.affectedRows) {
+                const [existing] = await pool.execute(
+                    "SELECT status FROM nightmare_delivery_orders WHERE id=? AND LOWER(recipient_username)=LOWER(?) LIMIT 1",
+                    [req.params.id, recipient]
+                );
+                if (existing[0]?.status === 'delivered') {
+                    return res.json({ status: 'success', message: 'Đơn đã được xác nhận trước đó.', reused: true });
+                }
+                return res.status(409).json({ status: 'error', message: 'Đơn chưa sẵn sàng xác nhận.' });
+            }
             await pool.execute('INSERT INTO nightmare_delivery_events (order_id,actor,event_type) VALUES (?,?,?)',
                 [req.params.id, recipient, 'recipient_confirmed_in_game']);
             return res.json({ status: 'success', message: 'Recipient confirmed delivery.' });
@@ -269,6 +293,11 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                     shipperRows[0]?.status !== 'approved') {
                     await conn.rollback();
                     return res.status(403).json({ status: 'error', message: 'Bạn không phải shipper của đơn này.' });
+                }
+                // Idempotent retry: a previous request may have committed while its response timed out.
+                if (order.status === nextStatus) {
+                    await conn.commit();
+                    return res.json({ status: 'success', message: 'Trạng thái đã được đồng bộ trước đó.', reused: true });
                 }
                 const allowed = {
                     accepted: ['in_transit','awaiting_confirmation','delivered','failed'],
@@ -487,6 +516,17 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         }
         try {
             await ensureAccessSchema();
+            const [existingRows] = await pool.execute(
+                'SELECT id,name,description,item_summary,price,stock,active FROM nightmare_delivery_products WHERE plugin_reference=? LIMIT 1',
+                [reference]
+            );
+            if (existingRows.length) {
+                const p = existingRows[0];
+                return res.json({ status: 'success', product: {
+                    id:p.id,name:p.name,description:p.description,itemSummary:p.item_summary,
+                    price:Number(p.price),stock:Number(p.stock),active:Boolean(p.active)
+                }, reused: true });
+            }
             const id = crypto.randomUUID();
             const summary = String(item.amount) + 'x ' + String(item.material || 'ITEM').slice(0, 32);
             await pool.execute(`INSERT INTO nightmare_delivery_products
