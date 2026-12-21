@@ -29,7 +29,9 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
     private HttpClient http;
     private Economy economy;
     private File processedFile;
+    private File pendingSyncFile;
     private final Set<String> processedOrders = new HashSet<>();
+    private final Map<String, JsonObject> pendingStatusSync = new LinkedHashMap<>();
     private final Map<UUID, PermissionAttachment> shipperAttachments = new HashMap<>();
     private String backendUrl;
     private String pluginKey;
@@ -40,7 +42,9 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         pluginKey = getConfig().getString("backend.plugin-key", "");
         http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         processedFile = new File(getDataFolder(), getConfig().getString("delivery.processed-file", "processed-orders.yml"));
+        pendingSyncFile = new File(getDataFolder(), getConfig().getString("delivery.pending-sync-file", "pending-status-sync.json"));
         loadProcessed();
+        loadPendingStatusSync();
         setupEconomy();
         Objects.requireNonNull(getCommand("giaohang")).setExecutor(this);
         Objects.requireNonNull(getCommand("shipper")).setExecutor(this);
@@ -50,6 +54,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         Objects.requireNonNull(getCommand("shop")).setTabCompleter(this);
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getScheduler().runTaskTimer(this, () -> Bukkit.getOnlinePlayers().forEach(this::refreshShipperTag), 20L, 1200L);
+        getServer().getScheduler().runTaskTimerAsynchronously(this, this::retryPendingStatusSync, 100L, 1200L);
         if (backendUrl.isBlank() || pluginKey.isBlank() || pluginKey.equals("CHANGE_ME")) {
             getLogger().warning("Backend URL/plugin-key chưa được cấu hình. Delivery API sẽ không hoạt động.");
         }
@@ -130,6 +135,65 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         try (Writer writer = new OutputStreamWriter(new FileOutputStream(processedFile), StandardCharsets.UTF_8)) {
             gson.toJson(array, writer);
         } catch (IOException e) { getLogger().severe("Could not persist processed order IDs: " + e.getMessage()); }
+    }
+
+    private synchronized void loadPendingStatusSync() {
+        if (pendingSyncFile == null || !pendingSyncFile.exists()) return;
+        try (Reader reader = new InputStreamReader(new FileInputStream(pendingSyncFile), StandardCharsets.UTF_8)) {
+            JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
+            for (Map.Entry<String, JsonElement> entry : root.entrySet()) {
+                if (entry.getValue().isJsonObject()) pendingStatusSync.put(entry.getKey(), entry.getValue().getAsJsonObject());
+            }
+        } catch (Exception e) {
+            getLogger().severe("Pending delivery status file is unreadable. Keep a backup and reconcile orders manually: " + e.getMessage());
+        }
+    }
+
+    private synchronized void savePendingStatusSync() {
+        if (pendingSyncFile == null) return;
+        if (!getDataFolder().exists()) getDataFolder().mkdirs();
+        File temp = new File(pendingSyncFile.getParentFile(), pendingSyncFile.getName() + ".tmp");
+        try (Writer writer = new OutputStreamWriter(new FileOutputStream(temp), StandardCharsets.UTF_8)) {
+            JsonObject root = new JsonObject();
+            pendingStatusSync.forEach(root::add);
+            gson.toJson(root, writer);
+        } catch (IOException e) {
+            getLogger().severe("Could not save pending delivery status sync: " + e.getMessage());
+            return;
+        }
+        try {
+            java.nio.file.Files.move(temp.toPath(), pendingSyncFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            try { java.nio.file.Files.move(temp.toPath(), pendingSyncFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+            catch (IOException moveError) { getLogger().severe("Could not replace pending sync file: " + moveError.getMessage()); }
+        }
+    }
+
+    private synchronized void queueStatusSync(String orderId, JsonObject body) {
+        pendingStatusSync.put(orderId, body.deepCopy());
+        savePendingStatusSync();
+    }
+
+    private void retryPendingStatusSync() {
+        Map<String, JsonObject> snapshot;
+        synchronized (this) {
+            if (pendingStatusSync.isEmpty()) return;
+            snapshot = new LinkedHashMap<>();
+            pendingStatusSync.forEach((id, body) -> snapshot.put(id, body.deepCopy()));
+        }
+        for (Map.Entry<String, JsonObject> entry : snapshot.entrySet()) {
+            try {
+                request("POST", "/internal/delivery/orders/" + entry.getKey() + "/status", entry.getValue());
+                synchronized (this) {
+                    pendingStatusSync.remove(entry.getKey());
+                    savePendingStatusSync();
+                }
+                getLogger().info("Delivery status synchronized for order " + entry.getKey());
+            } catch (Exception e) {
+                getLogger().warning("Delivery status sync pending for order " + entry.getKey() + ": " + e.getMessage());
+            }
+        }
     }
 
     private JsonObject request(String method, String path, JsonObject body) {
@@ -439,10 +503,8 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         shipper.sendMessage("§aĐã chuyển vật phẩm đơn #" + id + ". Đã thu " + (int) total + " xu.");
         recipient.sendMessage("§aBạn đã nhận vật phẩm từ đơn #" + id + ".");
         if (mode.equals("direct")) recipient.sendMessage("§eXác nhận nhận hàng: /giaohang xacnhan " + id);
-        async(shipper, () -> {
-            request("POST", "/internal/delivery/orders/" + id + "/status", body);
-            Bukkit.getScheduler().runTask(this, () -> shipper.sendMessage("§aĐã đồng bộ trạng thái đơn lên website."));
-        });
+        queueStatusSync(id, body);
+        Bukkit.getScheduler().runTaskAsynchronously(this, this::retryPendingStatusSync);
     }
 
     @Override public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
