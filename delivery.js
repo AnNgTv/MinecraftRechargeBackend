@@ -151,6 +151,24 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         }
     });
 
+    // Reconcile plugin retries/timeouts using the unique escrow reference.
+    app.get('/internal/delivery/orders/by-reference/:reference', requirePluginKey, async (req, res) => {
+        const reference = String(req.params.reference || '').slice(0, 80);
+        if (!reference) return res.status(400).json({ status: 'error', message: 'Missing order reference.' });
+        try {
+            await ensureSchema();
+            const [rows] = await pool.execute(
+                'SELECT * FROM nightmare_delivery_orders WHERE plugin_reference=? LIMIT 1',
+                [reference]
+            );
+            if (!rows.length) return res.status(404).json({ status: 'error', message: 'Order reference not found.' });
+            return res.json({ status: 'success', order: rowToOrder(rows[0]) });
+        } catch (err) {
+            console.error('[Delivery] Reference reconciliation failed:', err.code || 'DB_ERROR');
+            return res.status(503).json({ status: 'error', message: 'Could not reconcile delivery order.' });
+        }
+    });
+
     app.get('/internal/delivery/config', requirePluginKey, async (req, res) => {
         try {
             const s = await getSettings();
