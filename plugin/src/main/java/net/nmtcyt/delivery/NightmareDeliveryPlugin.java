@@ -30,6 +30,9 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
     private Economy economy;
     private File processedFile;
     private File pendingSyncFile;
+    private File pendingEscrowFile;
+    private final Map<String, JsonObject> pendingEscrows = new LinkedHashMap<>();
+    private boolean pendingEscrowStoreHealthy = true;
     private final Set<String> processedOrders = new HashSet<>();
     private boolean processedStoreHealthy = true;
     private final Map<String, JsonObject> pendingStatusSync = new LinkedHashMap<>();
@@ -44,8 +47,10 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         processedFile = new File(getDataFolder(), getConfig().getString("delivery.processed-file", "processed-orders.yml"));
         pendingSyncFile = new File(getDataFolder(), getConfig().getString("delivery.pending-sync-file", "pending-status-sync.json"));
+        pendingEscrowFile = new File(getDataFolder(), getConfig().getString("delivery.pending-escrow-file", "pending-escrow.json"));
         loadProcessed();
         loadPendingStatusSync();
+        loadPendingEscrows();
         setupEconomy();
         Objects.requireNonNull(getCommand("giaohang")).setExecutor(this);
         Objects.requireNonNull(getCommand("shipper")).setExecutor(this);
@@ -56,6 +61,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getScheduler().runTaskTimer(this, () -> Bukkit.getOnlinePlayers().forEach(this::refreshShipperTag), 20L, 1200L);
         getServer().getScheduler().runTaskTimerAsynchronously(this, this::retryPendingStatusSync, 100L, 1200L);
+        getServer().getScheduler().runTaskTimerAsynchronously(this, this::retryPendingEscrows, 200L, 1200L);
         if (backendUrl.isBlank() || pluginKey.isBlank() || pluginKey.equals("CHANGE_ME")) {
             getLogger().warning("Backend URL/plugin-key chưa được cấu hình. Delivery API sẽ không hoạt động.");
         }
@@ -155,6 +161,88 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             } catch (IOException moveError) {
                 getLogger().severe("Could not atomically persist processed order IDs: " + moveError.getMessage());
                 return false;
+            }
+        }
+    }
+
+    private synchronized void loadPendingEscrows() {
+        if (pendingEscrowFile == null || !pendingEscrowFile.exists()) return;
+        try (Reader reader = new InputStreamReader(new FileInputStream(pendingEscrowFile), StandardCharsets.UTF_8)) {
+            JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
+            for (Map.Entry<String, JsonElement> entry : root.entrySet()) {
+                if (entry.getValue().isJsonObject()) pendingEscrows.put(entry.getKey(), entry.getValue().getAsJsonObject());
+            }
+        } catch (Exception e) {
+            pendingEscrowStoreHealthy = false;
+            getLogger().severe("pending-escrow.json is unreadable. New item escrow is disabled; restore this file before accepting more orders.");
+        }
+    }
+
+    private synchronized boolean savePendingEscrows() {
+        if (!pendingEscrowStoreHealthy || pendingEscrowFile == null) return false;
+        if (!getDataFolder().exists()) getDataFolder().mkdirs();
+        File temp = new File(pendingEscrowFile.getParentFile(), pendingEscrowFile.getName() + ".tmp");
+        try (Writer writer = new OutputStreamWriter(new FileOutputStream(temp), StandardCharsets.UTF_8)) {
+            JsonObject root = new JsonObject();
+            pendingEscrows.forEach(root::add);
+            gson.toJson(root, writer);
+        } catch (IOException e) {
+            getLogger().severe("Could not save pending escrow journal: " + e.getMessage());
+            return false;
+        }
+        try {
+            java.nio.file.Files.move(temp.toPath(), pendingEscrowFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            return true;
+        } catch (IOException e) {
+            try {
+                java.nio.file.Files.move(temp.toPath(), pendingEscrowFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (IOException moveError) {
+                getLogger().severe("Could not replace pending escrow journal: " + moveError.getMessage());
+                return false;
+            }
+        }
+    }
+
+    private synchronized boolean queuePendingEscrow(String reference, String path, JsonObject body, Player player, String kind) {
+        if (!pendingEscrowStoreHealthy) return false;
+        JsonObject entry = new JsonObject();
+        entry.addProperty("path", path);
+        entry.add("body", body.deepCopy());
+        entry.addProperty("playerUuid", player.getUniqueId().toString());
+        entry.addProperty("playerName", player.getName());
+        entry.addProperty("kind", kind);
+        entry.addProperty("createdAt", System.currentTimeMillis());
+        pendingEscrows.put(reference, entry);
+        if (savePendingEscrows()) return true;
+        pendingEscrows.remove(reference);
+        return false;
+    }
+
+    private synchronized void removePendingEscrow(String reference) {
+        if (pendingEscrows.remove(reference) != null) savePendingEscrows();
+    }
+
+    private void retryPendingEscrows() {
+        Map<String, JsonObject> snapshot = new LinkedHashMap<>();
+        synchronized (this) {
+            if (!pendingEscrowStoreHealthy || pendingEscrows.isEmpty()) return;
+            pendingEscrows.forEach((id, entry) -> snapshot.put(id, entry.deepCopy()));
+        }
+        for (Map.Entry<String, JsonObject> entry : snapshot.entrySet()) {
+            try {
+                JsonObject record = entry.getValue();
+                request("POST", record.get("path").getAsString(), record.getAsJsonObject("body"));
+                removePendingEscrow(entry.getKey());
+                getLogger().info("Escrow request reconciled: " + entry.getKey());
+                String playerName = record.has("playerName") ? record.get("playerName").getAsString() : "";
+                Player player = Bukkit.getPlayerExact(playerName);
+                if (player != null) {
+                    Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aYêu cầu ký gửi đã được backend xác nhận: " + entry.getKey()));
+                }
+            } catch (Exception e) {
+                getLogger().warning("Escrow request remains pending for " + entry.getKey() + ": " + e.getMessage());
             }
         }
     }
@@ -283,53 +371,27 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         ItemStack escrow = held.clone();
         String encoded = Base64.getEncoder().encodeToString(escrow.serializeAsBytes());
         String reference = UUID.randomUUID().toString();
+        JsonObject item = new JsonObject();
+        item.addProperty("base64", encoded);
+        item.addProperty("material", escrow.getType().name());
+        item.addProperty("amount", escrow.getAmount());
+        JsonArray items = new JsonArray(); items.add(item);
+        JsonObject body = new JsonObject();
+        body.addProperty("sender", player.getName()); body.addProperty("recipient", recipient);
+        body.addProperty("mode", mode); body.addProperty("tip", tipAmount);
+        body.addProperty("itemSummary", escrow.getAmount() + "x " + escrow.getType().name());
+        body.addProperty("pluginReference", reference); body.add("items", items);
+        if (!queuePendingEscrow(reference, "/internal/delivery/orders", body, player, "delivery")) {
+            player.sendMessage("§cKhông thể lưu nhật ký ký gửi an toàn. Vật phẩm vẫn ở trong túi đồ.");
+            return true;
+        }
         player.getInventory().setItemInMainHand(new ItemStack(Material.AIR));
         player.sendMessage("§eĐang ký gửi vật phẩm và tạo đơn...");
         async(player, () -> {
-            JsonObject item = new JsonObject();
-            item.addProperty("base64", encoded);
-            item.addProperty("material", escrow.getType().name());
-            item.addProperty("amount", escrow.getAmount());
-            JsonArray items = new JsonArray(); items.add(item);
-            JsonObject body = new JsonObject();
-            body.addProperty("sender", player.getName()); body.addProperty("recipient", recipient);
-            body.addProperty("mode", mode); body.addProperty("tip", tipAmount);
-            body.addProperty("itemSummary", escrow.getAmount() + "x " + escrow.getType().name());
-            body.addProperty("pluginReference", reference); body.add("items", items);
-            try {
-                JsonObject response = request("POST", "/internal/delivery/orders", body);
-                String id = response.getAsJsonObject("order").get("id").getAsString();
-                Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã tạo đơn §e#" + id + "§a. Phí giao và tip được khóa theo cấu hình."));
-            } catch (Exception e) {
-                // A network timeout does not prove the backend rejected the order.
-                // Reconcile by the stable pluginReference before ever returning escrow.
-                try {
-                    JsonObject existing = request("GET", "/internal/delivery/orders/by-reference/" + reference, null);
-                    if (existing.has("found") && existing.get("found").getAsBoolean()) {
-                        String id = existing.getAsJsonObject("order").get("id").getAsString();
-                        Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐơn §e#" + id + "§a đã được tạo và xác nhận lại sau lỗi kết nối."));
-                    } else {
-                        Bukkit.getScheduler().runTask(this, () -> {
-                            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
-                            leftovers.values().forEach(itemLeft -> player.getWorld().dropItemNaturally(player.getLocation(), itemLeft));
-                            player.sendMessage("§cBackend xác nhận chưa tạo đơn. Vật phẩm đã được hoàn trả.");
-                        });
-                    }
-                } catch (Exception lookupError) {
-                    String lookupMessage = lookupError.getMessage() == null ? "" : lookupError.getMessage();
-                    if (lookupMessage.contains("HTTP 404")) {
-                        Bukkit.getScheduler().runTask(this, () -> {
-                            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
-                            leftovers.values().forEach(itemLeft -> player.getWorld().dropItemNaturally(player.getLocation(), itemLeft));
-                            player.sendMessage("§cBackend xác nhận chưa tạo đơn. Vật phẩm đã được hoàn trả.");
-                        });
-                    } else {
-                        // Keep the item escrowed when the backend cannot be queried.
-                        Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§eChưa xác định được đơn hàng do backend mất kết nối. Vật phẩm vẫn được giữ an toàn, không gửi lại lệnh; hãy báo Owner kiểm tra mã: " + reference));
-                        getLogger().severe("Delivery reconciliation required for reference " + reference + ": " + lookupMessage);
-                    }
-                }
-            }
+            JsonObject response = request("POST", "/internal/delivery/orders", body);
+            String id = response.getAsJsonObject("order").get("id").getAsString();
+            removePendingEscrow(reference);
+            Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã tạo đơn §e#" + id + "§a. Phí giao và tip được khóa theo cấu hình."));
         });
         return true;
     }
@@ -450,33 +512,18 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         body.addProperty("description", "");
         body.addProperty("price", price);
         body.add("item", item);
+        if (!queuePendingEscrow(reference, "/internal/store/products", body, player, "store")) {
+            player.sendMessage("§cKhông thể lưu nhật ký ký gửi an toàn. Vật phẩm vẫn ở trong túi đồ.");
+            return true;
+        }
         player.getInventory().setItemInMainHand(new ItemStack(Material.AIR));
         player.sendMessage("§eĐang gửi sản phẩm lên cửa hàng...");
         async(player, () -> {
-            try {
-                JsonObject result = request("POST", "/internal/store/products", body);
-                JsonObject product = result.getAsJsonObject("product");
-                Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã đưa sản phẩm lên cửa hàng: §e" +
-                    product.get("name").getAsString() + " §7(ID: " + product.get("id").getAsString() + ")."));
-            } catch (Exception ex) {
-                try {
-                    JsonObject existing = request("GET", "/internal/store/products/by-reference/" + reference, null);
-                    if (existing.has("found") && existing.get("found").getAsBoolean()) {
-                        JsonObject product = existing.getAsJsonObject("product");
-                        Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aSản phẩm §e" +
-                            product.get("name").getAsString() + "§a đã được đăng lên cửa hàng (đã xác nhận lại)."));
-                    } else {
-                        Bukkit.getScheduler().runTask(this, () -> {
-                            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
-                            leftovers.values().forEach(left -> player.getWorld().dropItemNaturally(player.getLocation(), left));
-                            player.sendMessage("§cBackend xác nhận chưa tạo sản phẩm. Vật phẩm đã được hoàn trả.");
-                        });
-                    }
-                } catch (Exception lookupError) {
-                    Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§eChưa xác định được kết quả đăng sản phẩm. Vật phẩm vẫn được giữ ký gửi, không đăng lại; báo Owner mã: " + reference));
-                    getLogger().severe("Store product reconciliation required for reference " + reference + ": " + lookupError.getMessage());
-                }
-            }
+            JsonObject result = request("POST", "/internal/store/products", body);
+            JsonObject product = result.getAsJsonObject("product");
+            removePendingEscrow(reference);
+            Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã đưa sản phẩm lên cửa hàng: §e" +
+                product.get("name").getAsString() + " §7(ID: " + product.get("id").getAsString() + ")."));
         });
         return true;
     }
