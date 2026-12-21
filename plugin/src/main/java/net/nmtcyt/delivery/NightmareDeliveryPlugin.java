@@ -31,6 +31,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
     private File processedFile;
     private File pendingSyncFile;
     private final Set<String> processedOrders = new HashSet<>();
+    private boolean processedStoreHealthy = true;
     private final Map<String, JsonObject> pendingStatusSync = new LinkedHashMap<>();
     private final Map<UUID, PermissionAttachment> shipperAttachments = new HashMap<>();
     private String backendUrl;
@@ -126,15 +127,36 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         try (BufferedReader reader = new BufferedReader(new FileReader(processedFile))) {
             JsonArray array = JsonParser.parseReader(reader).getAsJsonArray();
             for (JsonElement e : array) processedOrders.add(e.getAsString());
-        } catch (Exception e) { getLogger().warning("processed-orders file could not be read; manual review recommended."); }
+        } catch (Exception e) {
+            processedStoreHealthy = false;
+            getLogger().severe("processed-orders file is unreadable. Shipper delivery is disabled to prevent duplicate items; restore the file before enabling delivery.");
+        }
     }
 
-    private synchronized void saveProcessed() {
+    private synchronized boolean saveProcessed() {
+        if (!processedStoreHealthy) return false;
         JsonArray array = new JsonArray();
         processedOrders.forEach(array::add);
-        try (Writer writer = new OutputStreamWriter(new FileOutputStream(processedFile), StandardCharsets.UTF_8)) {
+        File temp = new File(processedFile.getParentFile(), processedFile.getName() + ".tmp");
+        try (Writer writer = new OutputStreamWriter(new FileOutputStream(temp), StandardCharsets.UTF_8)) {
             gson.toJson(array, writer);
-        } catch (IOException e) { getLogger().severe("Could not persist processed order IDs: " + e.getMessage()); }
+        } catch (IOException e) {
+            getLogger().severe("Could not persist processed order IDs: " + e.getMessage());
+            return false;
+        }
+        try {
+            java.nio.file.Files.move(temp.toPath(), processedFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            return true;
+        } catch (IOException e) {
+            try {
+                java.nio.file.Files.move(temp.toPath(), processedFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (IOException moveError) {
+                getLogger().severe("Could not atomically persist processed order IDs: " + moveError.getMessage());
+                return false;
+            }
+        }
     }
 
     private synchronized void loadPendingStatusSync() {
@@ -379,6 +401,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             return true;
         }
         if (action.equals("giao")) {
+            if (!processedStoreHealthy) { player.sendMessage("§cTệp chống giao trùng bị lỗi. Tạm khóa giao hàng để bảo vệ vật phẩm; Owner cần khôi phục processed-orders.yml."); return true; }
             if (processedOrders.contains(id)) { player.sendMessage("§cĐơn này đã được plugin đánh dấu xử lý. Không giao lại để tránh nhân đôi item."); return true; }
             async(player, () -> {
                 JsonObject response = request("GET", "/internal/delivery/queue", null);
@@ -458,6 +481,17 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         return true;
     }
 
+    private boolean canFitCompletely(Player player, ItemStack item) {
+        int remaining = item.getAmount();
+        int maxStack = item.getMaxStackSize();
+        for (ItemStack current : player.getInventory().getStorageContents()) {
+            if (current == null || current.getType().isAir()) remaining -= maxStack;
+            else if (current.isSimilar(item)) remaining -= Math.max(0, current.getMaxStackSize() - current.getAmount());
+            if (remaining <= 0) return true;
+        }
+        return false;
+    }
+
     private void performDelivery(Player shipper, JsonObject order, JsonObject config) {
         String id = order.get("id").getAsString();
         if (processedOrders.contains(id)) { shipper.sendMessage("§cĐơn đã được đánh dấu xử lý, không giao lại."); return; }
@@ -482,7 +516,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             String encoded = items.get(0).getAsJsonObject().get("base64").getAsString();
             item = ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded));
         } catch (Exception ex) { shipper.sendMessage("§cDữ liệu vật phẩm không hợp lệ. Báo Owner kiểm tra đơn."); return; }
-        if (recipient.getInventory().firstEmpty() == -1) { shipper.sendMessage("§cTúi đồ người nhận đã đầy."); return; }
+        if (!canFitCompletely(recipient, item)) { shipper.sendMessage("§cTúi đồ người nhận không đủ chỗ cho toàn bộ vật phẩm."); return; }
         if (economy == null) { shipper.sendMessage("§cVault Economy chưa sẵn sàng."); return; }
         double total = order.get("total").getAsDouble();
         if (!economy.has(recipient, total)) { shipper.sendMessage("§cNgười nhận không đủ xu. Cần " + (int) total + " xu."); return; }
@@ -493,13 +527,18 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         // Persist the lock before inventory mutation. A crash can require Owner
         // reconciliation, but it cannot silently duplicate the escrowed stack.
         processedOrders.add(id);
-        saveProcessed();
+        if (!saveProcessed()) {
+            processedOrders.remove(id);
+            var refund = economy.depositPlayer(recipient, total);
+            if (!refund.transactionSuccess()) getLogger().severe("CRITICAL: could not refund recipient after processed-order lock failure for " + id);
+            shipper.sendMessage("§cKhông thể lưu khóa chống giao trùng. Đã hủy giao dịch trước khi chuyển vật phẩm.");
+            return;
+        }
         Map<Integer, ItemStack> leftovers = recipient.getInventory().addItem(item);
         if (!leftovers.isEmpty()) {
-            processedOrders.remove(id); saveProcessed();
-            economy.depositPlayer(recipient, total);
-            shipper.sendMessage("§cKhông thể chuyển đủ vật phẩm. Đã hoàn phí.");
-            return;
+            getLogger().severe("Unexpected partial inventory insertion for delivery " + id + "; processed lock retained.");
+            leftovers.values().forEach(left -> recipient.getWorld().dropItemNaturally(recipient.getLocation(), left));
+            recipient.sendMessage("§eMột phần vật phẩm còn lại được thả cạnh bạn do túi đồ thay đổi trong lúc giao.");
         }
         int reward = config.get("shipperReward").getAsInt();
         if (reward > 0) economy.depositPlayer(shipper, reward);
