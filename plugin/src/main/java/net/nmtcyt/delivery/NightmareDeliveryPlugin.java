@@ -419,8 +419,10 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         item.addProperty("base64", Base64.getEncoder().encodeToString(escrow.serializeAsBytes()));
         item.addProperty("material", escrow.getType().name());
         item.addProperty("amount", escrow.getAmount());
+        String reference = UUID.randomUUID().toString();
         JsonObject body = new JsonObject();
         body.addProperty("owner", player.getName());
+        body.addProperty("pluginReference", reference);
         body.addProperty("name", name);
         body.addProperty("description", "");
         body.addProperty("price", price);
@@ -434,11 +436,23 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
                 Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã đưa sản phẩm lên cửa hàng: §e" +
                     product.get("name").getAsString() + " §7(ID: " + product.get("id").getAsString() + ")."));
             } catch (Exception ex) {
-                Bukkit.getScheduler().runTask(this, () -> {
-                    Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
-                    leftovers.values().forEach(left -> player.getWorld().dropItemNaturally(player.getLocation(), left));
-                    player.sendMessage("§cKhông thể đăng sản phẩm. Vật phẩm đã được hoàn trả. " + ex.getMessage());
-                });
+                try {
+                    JsonObject existing = request("GET", "/internal/store/products/by-reference/" + reference, null);
+                    if (existing.has("found") && existing.get("found").getAsBoolean()) {
+                        JsonObject product = existing.getAsJsonObject("product");
+                        Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aSản phẩm §e" +
+                            product.get("name").getAsString() + "§a đã được đăng lên cửa hàng (đã xác nhận lại)."));
+                    } else {
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
+                            leftovers.values().forEach(left -> player.getWorld().dropItemNaturally(player.getLocation(), left));
+                            player.sendMessage("§cBackend xác nhận chưa tạo sản phẩm. Vật phẩm đã được hoàn trả.");
+                        });
+                    }
+                } catch (Exception lookupError) {
+                    Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§eChưa xác định được kết quả đăng sản phẩm. Vật phẩm vẫn được giữ ký gửi, không đăng lại; báo Owner mã: " + reference));
+                    getLogger().severe("Store product reconciliation required for reference " + reference + ": " + lookupError.getMessage());
+                }
             }
         });
         return true;
