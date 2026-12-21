@@ -237,10 +237,10 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
                 removePendingEscrow(entry.getKey());
                 getLogger().info("Escrow request reconciled: " + entry.getKey());
                 String playerName = record.has("playerName") ? record.get("playerName").getAsString() : "";
-                Player player = Bukkit.getPlayerExact(playerName);
-                if (player != null) {
-                    Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aYêu cầu ký gửi đã được backend xác nhận: " + entry.getKey()));
-                }
+                Bukkit.getScheduler().runTask(this, () -> {
+                    Player player = Bukkit.getPlayerExact(playerName);
+                    if (player != null) player.sendMessage("§aYêu cầu ký gửi đã được backend xác nhận: " + entry.getKey());
+                });
             } catch (Exception e) {
                 getLogger().warning("Escrow request remains pending for " + entry.getKey() + ": " + e.getMessage());
             }
