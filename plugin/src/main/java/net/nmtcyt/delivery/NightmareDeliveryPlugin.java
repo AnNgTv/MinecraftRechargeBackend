@@ -570,6 +570,7 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             item = ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded));
         } catch (Exception ex) { shipper.sendMessage("§cDữ liệu vật phẩm không hợp lệ. Báo Owner kiểm tra đơn."); return; }
         if (!canFitCompletely(recipient, item)) { shipper.sendMessage("§cTúi đồ người nhận không đủ chỗ cho toàn bộ vật phẩm."); return; }
+        if (economy == null) setupEconomy();
         if (economy == null) { shipper.sendMessage("§cVault Economy chưa sẵn sàng."); return; }
         double total = order.get("total").getAsDouble();
         if (!economy.has(recipient, total)) { shipper.sendMessage("§cNgười nhận không đủ xu. Cần " + (int) total + " xu."); return; }
