@@ -215,11 +215,26 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
                 String id = response.getAsJsonObject("order").get("id").getAsString();
                 Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐã tạo đơn §e#" + id + "§a. Phí giao và tip được khóa theo cấu hình."));
             } catch (Exception e) {
-                Bukkit.getScheduler().runTask(this, () -> {
-                    Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
-                    leftovers.values().forEach(itemLeft -> player.getWorld().dropItemNaturally(player.getLocation(), itemLeft));
-                    player.sendMessage("§cKhông tạo được đơn. Vật phẩm đã được hoàn trả. " + e.getMessage());
-                });
+                // A network timeout does not prove the backend rejected the order.
+                // Reconcile by the stable pluginReference before ever returning escrow.
+                try {
+                    JsonObject existing = request("GET", "/internal/delivery/orders/by-reference/" + reference, null);
+                    String id = existing.getAsJsonObject("order").get("id").getAsString();
+                    Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§aĐơn §e#" + id + "§a đã được tạo và xác nhận lại sau lỗi kết nối."));
+                } catch (Exception lookupError) {
+                    String lookupMessage = lookupError.getMessage() == null ? "" : lookupError.getMessage();
+                    if (lookupMessage.contains("HTTP 404")) {
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            Map<Integer, ItemStack> leftovers = player.getInventory().addItem(escrow);
+                            leftovers.values().forEach(itemLeft -> player.getWorld().dropItemNaturally(player.getLocation(), itemLeft));
+                            player.sendMessage("§cBackend xác nhận chưa tạo đơn. Vật phẩm đã được hoàn trả.");
+                        });
+                    } else {
+                        // Keep the item escrowed when the backend cannot be queried.
+                        Bukkit.getScheduler().runTask(this, () -> player.sendMessage("§eChưa xác định được đơn hàng do backend mất kết nối. Vật phẩm vẫn được giữ an toàn, không gửi lại lệnh; hãy báo Owner kiểm tra mã: " + reference));
+                        getLogger().severe("Delivery reconciliation required for reference " + reference + ": " + lookupMessage);
+                    }
+                }
             }
         });
         return true;
