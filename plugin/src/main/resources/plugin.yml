@@ -10,9 +10,14 @@ commands:
     permission: nightmare.delivery.use
   shipper:
     description: Bảng điều khiển shipper
-    usage: /shipper <queue|nhan|giao> [id]
+    usage: /shipper <apply|status|queue|nhan|giao> [id]
+  shop:
+    description: Đưa vật phẩm của Owner lên cửa hàng đặc biệt
+    usage: /shop add <giá> <tên sản phẩm>
 permissions:
   nightmare.delivery.use:
+    description: Cho phép tạo và xác nhận đơn giao hàng
     default: true
   nightmare.delivery.shipper:
+    description: Quyền nhận và giao đơn Shipper đã được Owner duyệt
     default: false
