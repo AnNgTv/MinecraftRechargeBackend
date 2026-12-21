@@ -493,6 +493,12 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         if (!args[0].equalsIgnoreCase("add") || args.length < 3) {
             player.sendMessage("§eDùng: /shop add <giá> <tên sản phẩm>"); return true;
         }
+        List<String> allowedOwners = getConfig().getStringList("shop.owner-usernames");
+        if (allowedOwners.isEmpty()) allowedOwners = List.of("DuongZX");
+        if (allowedOwners.stream().noneMatch(name -> name.equalsIgnoreCase(player.getName()))) {
+            player.sendMessage("§cChỉ Owner mới được đăng sản phẩm lên cửa hàng.");
+            return true;
+        }
         int price;
         try { price = Integer.parseInt(args[1]); } catch (NumberFormatException ex) { price = -1; }
         if (price < 1 || price > 100000000) { player.sendMessage("§cGiá phải từ 1 đến 100.000.000 xu."); return true; }
@@ -588,13 +594,17 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
             recipient.sendMessage("§eMột phần vật phẩm còn lại được thả cạnh bạn do túi đồ thay đổi trong lúc giao.");
         }
         int reward = config.get("shipperReward").getAsInt();
-        if (reward > 0) economy.depositPlayer(shipper, reward);
+        if (reward > 0) {
+            var rewardResult = economy.depositPlayer(shipper, reward);
+            if (!rewardResult.transactionSuccess()) getLogger().severe("Shipper reward payout failed for order " + id + ": " + rewardResult.errorMessage);
+        }
         JsonObject deliveredItem = items.get(0).getAsJsonObject();
         if (deliveredItem.has("storePrice") && deliveredItem.has("storeOwner")) {
             int storePrice = deliveredItem.get("storePrice").getAsInt();
             String storeOwner = deliveredItem.get("storeOwner").getAsString();
             if (storePrice > 0 && storeOwner.matches("[A-Za-z0-9_]{3,16}")) {
-                economy.depositPlayer(Bukkit.getOfflinePlayer(storeOwner), storePrice);
+                var ownerPayout = economy.depositPlayer(Bukkit.getOfflinePlayer(storeOwner), storePrice);
+                if (!ownerPayout.transactionSuccess()) getLogger().severe("Store owner payout failed for order " + id + " (owner " + storeOwner + "): " + ownerPayout.errorMessage);
             }
         }
         JsonObject body = new JsonObject();
