@@ -295,9 +295,9 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
                     return res.status(403).json({ status: 'error', message: 'Bạn không phải shipper của đơn này.' });
                 }
                 // Idempotent retry: a previous request may have committed while its response timed out.
-                if (order.status === nextStatus) {
+                if (order.status === nextStatus || (order.status === 'delivered' && nextStatus === 'awaiting_confirmation')) {
                     await conn.commit();
-                    return res.json({ status: 'success', message: 'Trạng thái đã được đồng bộ trước đó.', reused: true });
+                    return res.json({ status: 'success', message: 'Trạng thái đã được đồng bộ trước đó hoặc đơn đã tiến tới trạng thái hoàn tất.', reused: true });
                 }
                 const allowed = {
                     accepted: ['in_transit','awaiting_confirmation','delivered','failed'],
