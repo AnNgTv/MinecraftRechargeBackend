@@ -326,7 +326,10 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
 
 
     // Shipper access is granted only after an Owner-reviewed application.
+    let accessSchemaPromise;
     async function ensureAccessSchema() {
+        if (!accessSchemaPromise) {
+            accessSchemaPromise = (async () => {
         await ensureSchema();
         await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_delivery_shipper_applications (
             username VARCHAR(16) NOT NULL PRIMARY KEY,
@@ -356,6 +359,9 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
         if (!referenceColumns.length) await pool.query("ALTER TABLE nightmare_delivery_products ADD COLUMN plugin_reference VARCHAR(80) NULL");
         const [referenceIndexes] = await pool.query("SHOW INDEX FROM nightmare_delivery_products WHERE Key_name='uq_delivery_product_reference'");
         if (!referenceIndexes.length) await pool.query("ALTER TABLE nightmare_delivery_products ADD UNIQUE KEY uq_delivery_product_reference (plugin_reference)");
+            })().catch(err => { accessSchemaPromise = null; throw err; });
+        }
+        return accessSchemaPromise;
     }
     async function isApprovedShipper(username) {
         await ensureAccessSchema();
