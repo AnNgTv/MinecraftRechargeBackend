@@ -6,3 +6,9 @@ backend:
 delivery:
   direct-distance: 5.0
   processed-file: "processed-orders.yml"
+  pending-sync-file: "pending-status-sync.json"
+  pending-escrow-file: "pending-escrow.json"
+
+shop:
+  owner-usernames:
+    - "DuongZX"
