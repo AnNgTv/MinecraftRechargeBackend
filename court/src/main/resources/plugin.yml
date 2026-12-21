@@ -9,7 +9,7 @@ commands:
 permissions:
   nightmarecourt.owner:
     description: Quyền chủ tọa và quản lý phiên tòa
-    default: op
+    default: false
   nightmarecourt.attend:
     description: Quyền tham dự phiên tòa
     default: true
