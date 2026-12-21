@@ -575,19 +575,29 @@ public final class NightmareDeliveryPlugin extends JavaPlugin implements Command
         double total = order.get("total").getAsDouble();
         if (!economy.has(recipient, total)) { shipper.sendMessage("§cNgười nhận không đủ xu. Cần " + (int) total + " xu."); return; }
 
-        var withdraw = economy.withdrawPlayer(recipient, total);
-        if (!withdraw.transactionSuccess()) { shipper.sendMessage("§cKhông thể thu phí giao hàng."); return; }
-
-        // Persist the lock before inventory mutation. A crash can require Owner
-        // reconciliation, but it cannot silently duplicate the escrowed stack.
+        // Write the idempotency lock BEFORE charging. This deliberately favors
+        // preventing duplicate delivery over automatic recovery after a crash:
+        // a crash after this point may need Owner reconciliation, but cannot
+        // charge the player and then forget that the order was processed.
         processedOrders.add(id);
         if (!saveProcessed()) {
             processedOrders.remove(id);
-            var refund = economy.depositPlayer(recipient, total);
-            if (!refund.transactionSuccess()) getLogger().severe("CRITICAL: could not refund recipient after processed-order lock failure for " + id);
-            shipper.sendMessage("§cKhông thể lưu khóa chống giao trùng. Đã hủy giao dịch trước khi chuyển vật phẩm.");
+            processedStoreHealthy = false;
+            shipper.sendMessage("§cKhông thể lưu khóa chống giao trùng. Đã hủy giao dịch trước khi thu phí.");
             return;
         }
+
+        var withdraw = economy.withdrawPlayer(recipient, total);
+        if (!withdraw.transactionSuccess()) {
+            processedOrders.remove(id);
+            if (!saveProcessed()) {
+                processedStoreHealthy = false;
+                getLogger().severe("Could not clear processed-order reservation after failed withdrawal for " + id + "; delivery is now locked.");
+            }
+            shipper.sendMessage("§cKhông thể thu phí giao hàng. Đơn chưa được giao.");
+            return;
+        }
+
         Map<Integer, ItemStack> leftovers = recipient.getInventory().addItem(item);
         if (!leftovers.isEmpty()) {
             getLogger().severe("Unexpected partial inventory insertion for delivery " + id + "; processed lock retained.");
