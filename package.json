@@ -5,8 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test",
-    "start:discord": "node discord-service.js"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
