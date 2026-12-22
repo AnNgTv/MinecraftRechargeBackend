@@ -192,7 +192,7 @@ async function ensureCardRechargeSchema() {
                 telco VARCHAR(24) NOT NULL,
                 requested_value BIGINT UNSIGNED NOT NULL,
                 status VARCHAR(32) NOT NULL,
-                source ENUM('live','legacy') NOT NULL DEFAULT 'live',
+                source ENUM('live','legacy','plugin') NOT NULL DEFAULT 'live',
                 code_hash CHAR(64) NULL,
                 serial_hash CHAR(64) NULL,
                 provider_response_status VARCHAR(32) NULL,
@@ -205,6 +205,12 @@ async function ensureCardRechargeSchema() {
                 INDEX idx_card_recharge_user (username, created_at),
                 INDEX idx_card_recharge_status (status, created_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+            await pool.query("ALTER TABLE nightmare_card_recharges MODIFY source ENUM('live','legacy','plugin') NOT NULL DEFAULT 'live'");
+            try {
+                await pool.query("ALTER TABLE nightmare_card_recharges ADD COLUMN external_transaction_id VARCHAR(120) NULL");
+            } catch (err) {
+                if (err.code !== 'ER_DUP_FIELDNAME') throw err;
+            }
             try {
                 const legacy = JSON.parse(fs.readFileSync(RECHARGE_TX_FILE, 'utf8'));
                 if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
@@ -267,6 +273,49 @@ async function ensureCardRechargeSchema() {
     return cardRechargeSchemaPromise;
 }
 
+// NapTheX reports card metadata only after its own provider callback confirms success.
+// This endpoint records the transaction; it never grants points a second time.
+app.post('/internal/plugin/napthex/recharges', requirePluginKey, async (req, res) => {
+    const requestId = String(req.body?.request_id || '').trim();
+    const username = String(req.body?.username || '').trim();
+    const telco = String(req.body?.telco || '').trim();
+    const amount = positiveInteger(req.body?.amount);
+    const transactionId = String(req.body?.transaction_id || '').trim();
+    if (!/^napthex_[a-f0-9]{64}$/i.test(requestId) ||
+        !validMinecraftUsername(username) ||
+        !/^[A-Za-z0-9 _-]{1,24}$/.test(telco) ||
+        !amount || amount > 10000000 ||
+        (transactionId && !/^[A-Za-z0-9_-]{1,120}$/.test(transactionId))) {
+        return res.status(400).json({ status: 'error', message: 'Invalid NapTheX recharge metadata.' });
+    }
+    try {
+        await ensureCardRechargeSchema();
+        const [insert] = await pool.execute(`INSERT IGNORE INTO nightmare_card_recharges
+            (request_id,username,telco,requested_value,status,source,provider_status,
+             external_transaction_id,callback_value,created_at,submitted_at,updated_at,credited_at)
+            VALUES (?,?,?,?,'credited','plugin','napthex_approved',?,?,NOW(),NOW(),NOW(),NOW())`,
+            [requestId, username, telco, amount, transactionId || null, amount]);
+        if (!insert.affectedRows) {
+            const [existing] = await pool.execute(
+                'SELECT username,telco,requested_value,status,source,external_transaction_id FROM nightmare_card_recharges WHERE request_id=? LIMIT 1',
+                [requestId]
+            );
+            const row = existing[0];
+            if (row && row.source === 'plugin' &&
+                row.username.toLowerCase() === username.toLowerCase() &&
+                row.telco.toLowerCase() === telco.toLowerCase() &&
+                Number(row.requested_value) === amount &&
+                String(row.external_transaction_id || '') === transactionId) {
+                return res.json({ status: 'success', duplicate: true });
+            }
+            return res.status(409).json({ status: 'error', message: 'Recharge request ID conflicts with an existing transaction.' });
+        }
+        return res.status(201).json({ status: 'success', recorded: true });
+    } catch (err) {
+        console.error('[NapTheX sync] Recharge metadata failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Could not record NapTheX recharge metadata.' });
+    }
+});
 // Middleware kiểm tra Token
 const authenticateToken = (req, res, next) => {
     const authHeader = req.headers['authorization'];
@@ -844,7 +893,7 @@ async function getTotalRecharge(username) {
     LEFT JOIN nightmare_game_commands c ON c.id=o.id
     WHERE LOWER(o.username)=LOWER(?)`, [username]);
     const [[cards]] = await pool.execute(`SELECT COALESCE(SUM(requested_value),0) AS total
-        FROM nightmare_card_recharges WHERE LOWER(username)=LOWER(?) AND status='credited' AND source='live'`, [username]);
+        FROM nightmare_card_recharges WHERE LOWER(username)=LOWER(?) AND status='credited' AND source IN ('live','plugin')`, [username]);
     return Number(legacy?.total || 0) + Number(row?.total || 0) + Number(cards?.total || 0);
 }
 
@@ -1134,7 +1183,7 @@ app.get('/api/recent-recharge', async (req, res) => {
                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
             ORDER BY date DESC LIMIT 20`);
         const [cardRows] = await pool.query(`SELECT username, requested_value AS amount, credited_at AS date
-            FROM nightmare_card_recharges WHERE status='credited' AND source='live'
+            FROM nightmare_card_recharges WHERE status='credited' AND source IN ('live','plugin')
             ORDER BY credited_at DESC LIMIT 20`);
         const combined = [...legacyHistory, ...rows, ...cardRows].map(row => ({
             username: String(row.username || 'Người chơi'),
