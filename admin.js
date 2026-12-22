@@ -376,16 +376,16 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_card_recharges (
         request_id VARCHAR(100) PRIMARY KEY, username VARCHAR(16) NOT NULL, telco VARCHAR(24) NOT NULL,
         requested_value BIGINT UNSIGNED NOT NULL, status VARCHAR(32) NOT NULL,
-        source ENUM('live','legacy') NOT NULL DEFAULT 'live', code_hash CHAR(64) NULL, serial_hash CHAR(64) NULL,
+        source ENUM('live','legacy','plugin') NOT NULL DEFAULT 'live', code_hash CHAR(64) NULL, serial_hash CHAR(64) NULL,
         provider_response_status VARCHAR(32) NULL, provider_status VARCHAR(32) NULL,
-        callback_value BIGINT UNSIGNED NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        external_transaction_id VARCHAR(120) NULL, callback_value BIGINT UNSIGNED NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         submitted_at DATETIME NULL, updated_at DATETIME NULL, credited_at DATETIME NULL,
         INDEX idx_card_recharge_user (username, created_at), INDEX idx_card_recharge_status (status, created_at)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
       const [[count]]=await pool.execute('SELECT COUNT(*) AS total FROM nightmare_card_recharges '+where,params);
       const [rows]=await pool.execute(`SELECT request_id AS requestId,username,telco,requested_value AS amount,
         status,source,provider_response_status AS providerResponseStatus,provider_status AS providerStatus,
-        callback_value AS callbackValue,created_at AS createdAt,submitted_at AS submittedAt,
+        external_transaction_id AS externalTransactionId,callback_value AS callbackValue,created_at AS createdAt,submitted_at AS submittedAt,
         updated_at AS updatedAt,credited_at AS creditedAt
         FROM nightmare_card_recharges `+where+' ORDER BY created_at DESC LIMIT ? OFFSET ?',[...params,p.limit,p.offset]);
       return res.json({status:'success',page:p.page,limit:p.limit,total:Number(count.total||0),
