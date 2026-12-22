@@ -192,7 +192,7 @@ async function ensureCardRechargeSchema() {
                 telco VARCHAR(24) NOT NULL,
                 requested_value BIGINT UNSIGNED NOT NULL,
                 status VARCHAR(32) NOT NULL,
-                source ENUM('live','legacy') NOT NULL DEFAULT 'live',
+                source ENUM('live','legacy','napthex') NOT NULL DEFAULT 'live',
                 code_hash CHAR(64) NULL,
                 serial_hash CHAR(64) NULL,
                 provider_response_status VARCHAR(32) NULL,
@@ -202,9 +202,19 @@ async function ensureCardRechargeSchema() {
                 submitted_at DATETIME NULL,
                 updated_at DATETIME NULL,
                 credited_at DATETIME NULL,
+                discord_notified_at DATETIME NULL,
+                provider_transaction_id VARCHAR(120) NULL,
                 INDEX idx_card_recharge_user (username, created_at),
                 INDEX idx_card_recharge_status (status, created_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+            await pool.query("ALTER TABLE nightmare_card_recharges MODIFY source ENUM('live','legacy','napthex') NOT NULL DEFAULT 'live'");
+            for (const column of [
+                ['discord_notified_at', 'DATETIME NULL'],
+                ['provider_transaction_id', 'VARCHAR(120) NULL']
+            ]) {
+                try { await pool.query(`ALTER TABLE nightmare_card_recharges ADD COLUMN ${column[0]} ${column[1]}`); }
+                catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
+            }
             try {
                 const legacy = JSON.parse(fs.readFileSync(RECHARGE_TX_FILE, 'utf8'));
                 if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
@@ -266,6 +276,41 @@ async function ensureCardRechargeSchema() {
     }
     return cardRechargeSchemaPromise;
 }
+
+
+// NapTheX plugin -> backend: record a recharge only after the plugin has verified and credited it.
+// The shared plugin key is required; card PIN/serial values are never accepted or stored here.
+app.post('/internal/plugin/napthex/recharges', requirePluginKey, async (req, res) => {
+    const { request_id, username, telco, amount, transaction_id } = req.body || {};
+    const requestId = typeof request_id === 'string' ? request_id.trim() : '';
+    const cardType = typeof telco === 'string' ? telco.trim().toUpperCase() : '';
+    const value = positiveInteger(amount);
+    if (!/^[A-Za-z0-9_-]{8,100}$/.test(requestId) ||
+        !validMinecraftUsername(username) || !/^[A-Z0-9_ -]{1,24}$/.test(cardType) || !value ||
+        (transaction_id != null && (typeof transaction_id !== 'string' || transaction_id.length > 120))) {
+        return res.status(400).json({ status: 'error', message: 'Invalid NapTheX recharge record' });
+    }
+    try {
+        await ensureCardRechargeSchema();
+        const [insert] = await pool.execute(`INSERT IGNORE INTO nightmare_card_recharges
+            (request_id, username, telco, requested_value, status, source, provider_status, provider_transaction_id, credited_at, updated_at)
+            VALUES (?, ?, ?, ?, 'credited', 'napthex', 'napthex:approved', ?, NOW(), NOW())`,
+            [requestId, username, cardType, value, transaction_id || null]);
+        const [rows] = await pool.execute(
+            'SELECT username, telco, requested_value, status, source, provider_transaction_id FROM nightmare_card_recharges WHERE request_id=? LIMIT 1',
+            [requestId]);
+        const existing = rows[0];
+        if (!existing || String(existing.username).toLowerCase() !== username.toLowerCase() ||
+            Number(existing.requested_value) !== value || String(existing.telco).toUpperCase() !== cardType || existing.source !== 'napthex' ||
+            (transaction_id && existing.provider_transaction_id && existing.provider_transaction_id !== transaction_id)) {
+            return res.status(409).json({ status: 'error', message: 'Recharge request ID conflicts with an existing record' });
+        }
+        return res.json({ status: 'success', recorded: insert.affectedRows === 1, duplicate: insert.affectedRows !== 1 });
+    } catch (err) {
+        console.error('[NapTheX] Recharge record failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Recharge history storage unavailable' });
+    }
+});
 
 // Middleware kiểm tra Token
 const authenticateToken = (req, res, next) => {
@@ -824,7 +869,7 @@ async function getTotalRecharge(username) {
     LEFT JOIN nightmare_game_commands c ON c.id=o.id
     WHERE LOWER(o.username)=LOWER(?)`, [username]);
     const [[cards]] = await pool.execute(`SELECT COALESCE(SUM(requested_value),0) AS total
-        FROM nightmare_card_recharges WHERE LOWER(username)=LOWER(?) AND status='credited' AND source='live'`, [username]);
+        FROM nightmare_card_recharges WHERE LOWER(username)=LOWER(?) AND status='credited' AND source IN ('live','napthex')`, [username]);
     return Number(legacy?.total || 0) + Number(row?.total || 0) + Number(cards?.total || 0);
 }
 
@@ -872,13 +917,29 @@ app.get('/api/auth/transactions', authenticateToken, async (req, res) => {
             LEFT JOIN nightmare_game_commands c ON c.id=o.id
             WHERE LOWER(o.username)=LOWER(?)
             ORDER BY o.created_at DESC LIMIT 100`, [req.user.username]);
+        await ensureCardRechargeSchema();
+        const [cardRows] = await pool.execute(`SELECT request_id AS id, telco, source, requested_value AS amount,
+            status, created_at AS date, credited_at AS paidAt
+            FROM nightmare_card_recharges
+            WHERE LOWER(username)=LOWER(?) AND source IN ('live','napthex')
+            ORDER BY created_at DESC LIMIT 100`, [req.user.username]);
         const transactions = rows.map(row => ({
             id: row.id, type: row.type, amount: Number(row.amount), points: Number(row.points),
             status: row.commandStatus === 'completed' ? 'fulfilled' :
                 row.commandStatus === 'failed' ? 'needs_review' : row.status,
             date: row.date, paidAt: row.paidAt
         }));
-        return res.json({ status: 'success', transactions });
+        for (const row of cardRows) {
+            transactions.push({
+                id: row.id, type: row.source === 'napthex' ? 'napthex' : 'card', telco: row.telco,
+                amount: Number(row.amount), points: 0,
+                status: row.status === 'credited' ? 'fulfilled' :
+                    row.status === 'failed' || row.status === 'rejected' ? 'failed' : row.status,
+                date: row.date, paidAt: row.paidAt
+            });
+        }
+        transactions.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+        return res.json({ status: 'success', transactions: transactions.slice(0, 100) });
     } catch (err) {
         console.error('Payment history read failed:', err.code || 'DB_ERROR');
         return res.status(503).json({ status: 'error', message: 'Không đọc được lịch sử giao dịch.' });
@@ -1027,6 +1088,37 @@ app.post('/api/callback', async (req, res) => {
     }
 });
 
+
+app.get('/internal/discord/napthex-recharges/pending', requireDiscordKey, async (req, res) => {
+    try {
+        await ensureCardRechargeSchema();
+        const [rows] = await pool.execute(`SELECT request_id AS id, username, telco, requested_value AS amount, credited_at AS creditedAt
+            FROM nightmare_card_recharges
+            WHERE source='napthex' AND status='credited' AND discord_notified_at IS NULL
+            ORDER BY credited_at ASC LIMIT 25`);
+        return res.json({ status: 'success', recharges: rows.map(row => ({
+            ...row, amount: Number(row.amount)
+        })) });
+    } catch (err) {
+        console.error('[Discord] NapTheX recharge polling failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'NapTheX notifications unavailable' });
+    }
+});
+
+app.post('/internal/discord/napthex-recharges/:requestId/notified', requireDiscordKey, async (req, res) => {
+    try {
+        await ensureCardRechargeSchema();
+        const [result] = await pool.execute(`UPDATE nightmare_card_recharges
+            SET discord_notified_at=NOW()
+            WHERE request_id=? AND source='napthex' AND status='credited' AND discord_notified_at IS NULL`,
+            [String(req.params.requestId || '').slice(0, 100)]);
+        return res.json({ status: 'success', marked: result.affectedRows === 1 });
+    } catch (err) {
+        console.error('[Discord] NapTheX notification mark failed:', err.code || 'DB_ERROR');
+        return res.status(503).json({ status: 'error', message: 'Could not mark notification' });
+    }
+});
+
 // --- API PUBLIC ---
 
 app.get('/api/player/:username', async (req, res) => {
@@ -1088,10 +1180,32 @@ async function readPaymentLeaderboard(req, res, transactionType) {
               (o.transaction_type='donation' AND c.status='completed')
             )${paymentPeriodSql(period)}
             GROUP BY LOWER(o.username)
-            ORDER BY total DESC, username ASC LIMIT 20`, [transactionType]);
-        return res.json({ status: 'success', period, data: rows.map(row => ({
-            username: row.username, total: Number(row.total), transactions: Number(row.transactions)
-        })) });
+            ORDER BY total DESC, username ASC`, [transactionType]);
+        const totals = new Map();
+        for (const row of rows) {
+            totals.set(String(row.username).toLowerCase(), {
+                username: row.username, total: Number(row.total), transactions: Number(row.transactions)
+            });
+        }
+        if (transactionType === 'recharge') {
+            await ensureCardRechargeSchema();
+            const periodSql = period === 'week' ? ' AND credited_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)'
+                : period === 'month' ? ' AND credited_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)' : '';
+            const [cardRows] = await pool.execute(`SELECT MIN(username) AS username,
+                SUM(requested_value) AS total, COUNT(*) AS transactions
+                FROM nightmare_card_recharges
+                WHERE status='credited' AND source IN ('live','napthex')${periodSql}
+                GROUP BY LOWER(username)`);
+            for (const row of cardRows) {
+                const key = String(row.username).toLowerCase();
+                const current = totals.get(key) || { username: row.username, total: 0, transactions: 0 };
+                current.total += Number(row.total || 0);
+                current.transactions += Number(row.transactions || 0);
+                totals.set(key, current);
+            }
+        }
+        const data = [...totals.values()].sort((a, b) => b.total - a.total || a.username.localeCompare(b.username)).slice(0, 20);
+        return res.json({ status: 'success', period, data });
     } catch (err) {
         console.error('Payment leaderboard read failed:', err.code || 'DB_ERROR');
         return res.status(503).json({ status: 'error', message: 'Bảng xếp hạng thanh toán chưa khả dụng.' });
@@ -1114,7 +1228,7 @@ app.get('/api/recent-recharge', async (req, res) => {
                OR (o.transaction_type IN ('server','donation') AND c.status='completed')
             ORDER BY date DESC LIMIT 20`);
         const [cardRows] = await pool.query(`SELECT username, requested_value AS amount, credited_at AS date
-            FROM nightmare_card_recharges WHERE status='credited' AND source='live'
+            FROM nightmare_card_recharges WHERE status='credited' AND source IN ('live','napthex')
             ORDER BY credited_at DESC LIMIT 20`);
         const combined = [...legacyHistory, ...rows, ...cardRows].map(row => ({
             username: String(row.username || 'Người chơi'),
