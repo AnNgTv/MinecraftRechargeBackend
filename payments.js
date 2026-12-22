@@ -423,8 +423,14 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
       if (order.status !== 'pending' || Number(order.not_expired) !== 1) {
         // A real incoming transfer for an expired/already-closed order must never
         // disappear as an ignored event. Freeze it for staff reconciliation.
-        if (order.status === 'pending') {
-          await conn.execute("UPDATE nightmare_payment_orders SET status='needs_review' WHERE id=? AND status='pending'", [order.id]);
+        if (order.status === 'pending' || order.status === 'expired') {
+          // The status-poll endpoint may have marked an order expired before
+          // SePay delivered its webhook. A matched real transfer must reopen it
+          // for staff reconciliation rather than leave it unapprovable.
+          await conn.execute(
+            "UPDATE nightmare_payment_orders SET status='needs_review' WHERE id=? AND status IN ('pending','expired')",
+            [order.id]
+          );
         }
         await conn.execute(
           "UPDATE nightmare_payment_events SET status='late_payment_review',order_id=? WHERE transaction_id=?",
