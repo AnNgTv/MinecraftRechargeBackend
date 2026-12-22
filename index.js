@@ -910,13 +910,29 @@ app.get('/api/auth/transactions', authenticateToken, async (req, res) => {
             LEFT JOIN nightmare_game_commands c ON c.id=o.id
             WHERE LOWER(o.username)=LOWER(?)
             ORDER BY o.created_at DESC LIMIT 100`, [req.user.username]);
+        await ensureCardRechargeSchema();
+        const [cardRows] = await pool.execute(`SELECT request_id AS id, telco, requested_value AS amount,
+            status, created_at AS date, credited_at AS paidAt
+            FROM nightmare_card_recharges
+            WHERE LOWER(username)=LOWER(?) AND source IN ('live','napthex')
+            ORDER BY created_at DESC LIMIT 100`, [req.user.username]);
         const transactions = rows.map(row => ({
             id: row.id, type: row.type, amount: Number(row.amount), points: Number(row.points),
             status: row.commandStatus === 'completed' ? 'fulfilled' :
                 row.commandStatus === 'failed' ? 'needs_review' : row.status,
             date: row.date, paidAt: row.paidAt
         }));
-        return res.json({ status: 'success', transactions });
+        for (const row of cardRows) {
+            transactions.push({
+                id: row.id, type: 'card_recharge', telco: row.telco,
+                amount: Number(row.amount), points: 0,
+                status: row.status === 'credited' ? 'fulfilled' :
+                    row.status === 'failed' || row.status === 'rejected' ? 'failed' : row.status,
+                date: row.date, paidAt: row.paidAt
+            });
+        }
+        transactions.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+        return res.json({ status: 'success', transactions: transactions.slice(0, 100) });
     } catch (err) {
         console.error('Payment history read failed:', err.code || 'DB_ERROR');
         return res.status(503).json({ status: 'error', message: 'Không đọc được lịch sử giao dịch.' });
@@ -1157,7 +1173,7 @@ async function readPaymentLeaderboard(req, res, transactionType) {
               (o.transaction_type='donation' AND c.status='completed')
             )${paymentPeriodSql(period)}
             GROUP BY LOWER(o.username)
-            ORDER BY total DESC, username ASC LIMIT 20`, [transactionType]);
+            ORDER BY total DESC, username ASC`, [transactionType]);
         const totals = new Map();
         for (const row of rows) {
             totals.set(String(row.username).toLowerCase(), {
