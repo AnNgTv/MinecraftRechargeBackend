@@ -1,6 +1,6 @@
 # NIGHTMARE TCYT Discord Bot Setup
 
-The Discord bot runs as a **separate Render Background Worker or Web Service** from the MinecraftRechargeBackend API. The backend continues to serve the website and Discord OAuth/API routes; the bot connects to Discord Gateway using its own process.
+The Discord bot runs as a **separate Render Web Service** from the MinecraftRechargeBackend API. The backend continues to serve the website and Discord OAuth/API routes; the bot service connects to Discord Gateway and exposes a small authenticated HTTPS relay for support ratings.
 
 ## 1. Create the Discord application
 
@@ -13,11 +13,12 @@ The Discord bot runs as a **separate Render Background Worker or Web Service** f
 
 ## 2. Render services and environment
 
-Keep the existing `MinecraftRechargeBackend` web service for the API and OAuth callback. Create a separate **Background Worker** named `nightmare-discord-bot` from the same repository and branch.
+Keep the existing `MinecraftRechargeBackend` web service for the API and OAuth callback. Create a separate **Web Service** named `nightmare-discord-bot` from the same repository and branch. It must be a Web Service, not a Background Worker, because the backend sends support-rating events to its HTTPS relay.
 
 For the bot worker:
 - Build command: `npm ci`
 - Start command: `npm run start:discord`
+- Health check path: `/health`
 
 Configure the backend and bot service with the same `DISCORD_BOT_SHARED_KEY`. Keep all secrets in Render Environment, never in the repository.
 
@@ -25,6 +26,7 @@ Required bot worker variables:
 - `DISCORD_BOT_TOKEN`: bot token from the Developer Portal.
 - `DISCORD_BOT_SHARED_KEY`: random secret shared with the backend.
 - `DISCORD_API_BASE`: `https://minecraftrechargebackend.onrender.com`.
+- `DISCORD_BOT_SERVICE_URL`: the public HTTPS URL of this bot Web Service, for example `https://nightmare-discord-bot.onrender.com`.
 - `DISCORD_GUILD_ID`: NIGHTMARE TCYT server ID.
 - `DISCORD_STAFF_ROLE_IDS`: comma-separated IDs of staff roles allowed to approve credit requests.
 - `DISCORD_VERIFIED_ROLE_ID`: role granted after account linking.
@@ -47,6 +49,8 @@ Generate a new shared key privately and set the exact same value in both service
 - `/sync`: refreshes the caller's verified and rank roles.
 - `/credits`: staff-only view of pending credit requests.
 - Pending credit requests are posted to the configured credit channel with approve/reject buttons. Staff role IDs are checked again on every action.
+
+Support ratings are forwarded through the bot service's authenticated `POST /internal/support-feedback` endpoint. The backend uses `DISCORD_BOT_SHARED_KEY` as `X-Discord-Key`; keep the key identical on both services.
 
 Ticket handling and wider moderation tools are intentionally not enabled until the website ticket system and staff permissions are finalized.
 
