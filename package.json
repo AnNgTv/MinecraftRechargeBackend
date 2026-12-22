@@ -1,11 +1,11 @@
 {
   "name": "recharge-backend",
   "version": "1.0.0",
-  "description": "",
+  "description": "NIGHTMARE TCYT recharge and server backend",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
