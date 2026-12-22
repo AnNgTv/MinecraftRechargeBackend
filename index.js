@@ -911,7 +911,7 @@ app.get('/api/auth/transactions', authenticateToken, async (req, res) => {
             WHERE LOWER(o.username)=LOWER(?)
             ORDER BY o.created_at DESC LIMIT 100`, [req.user.username]);
         await ensureCardRechargeSchema();
-        const [cardRows] = await pool.execute(`SELECT request_id AS id, telco, requested_value AS amount,
+        const [cardRows] = await pool.execute(`SELECT request_id AS id, telco, source, requested_value AS amount,
             status, created_at AS date, credited_at AS paidAt
             FROM nightmare_card_recharges
             WHERE LOWER(username)=LOWER(?) AND source IN ('live','napthex')
@@ -924,7 +924,7 @@ app.get('/api/auth/transactions', authenticateToken, async (req, res) => {
         }));
         for (const row of cardRows) {
             transactions.push({
-                id: row.id, type: 'card_recharge', telco: row.telco,
+                id: row.id, type: row.source === 'napthex' ? 'napthex' : 'card', telco: row.telco,
                 amount: Number(row.amount), points: 0,
                 status: row.status === 'credited' ? 'fulfilled' :
                     row.status === 'failed' || row.status === 'rejected' ? 'failed' : row.status,
