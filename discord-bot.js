@@ -128,6 +128,31 @@ if (!TOKEN) {
     } finally { polling = false; }
   }
 
+  let napthexPolling = false;
+  async function notifyNapTheXRecharges() {
+    if (napthexPolling || !CREDIT_CHANNEL) return;
+    napthexPolling = true;
+    try {
+      const response = await api.get('/internal/discord/napthex-recharges/pending');
+      const recharges = response.data && response.data.recharges || [];
+      if (!recharges.length) return;
+      const channel = await client.channels.fetch(CREDIT_CHANNEL).catch(() => null);
+      if (!channel || !channel.isTextBased()) return;
+      for (const item of recharges) {
+        const embed = new EmbedBuilder()
+          .setColor(0x22c55e)
+          .setTitle('Nạp thẻ thành công • NapTheX')
+          .setDescription('Người chơi: **' + item.username + '**\\nLoại thẻ: **' + item.telco + '**\\nMệnh giá: **' + Number(item.amount).toLocaleString('vi-VN') + 'đ**')
+          .setTimestamp(item.creditedAt ? new Date(item.creditedAt) : new Date())
+          .setFooter({ text: 'NIGHTMARE TCYT • ' + item.id });
+        await channel.send({ embeds: [embed] });
+        await api.post('/internal/discord/napthex-recharges/' + encodeURIComponent(item.id) + '/notified', {});
+      }
+    } catch (error) {
+      console.error('[Discord] NapTheX recharge notification failed:', error.response?.status || error.message);
+    } finally { napthexPolling = false; }
+  }
+
   client.once('ready', async () => {
     console.log('[Discord] Logged in as ' + client.user.tag);
     try {
@@ -138,6 +163,8 @@ if (!TOKEN) {
     } catch (error) { console.error('[Discord] Command registration failed:', error.message); }
     await notifyPendingCredits();
     setInterval(notifyPendingCredits, 30000);
+    await notifyNapTheXRecharges();
+    setInterval(notifyNapTheXRecharges, 30000);
     await notifyStaffSecurityEvents();
     setInterval(notifyStaffSecurityEvents, 15000);
     setInterval(async () => {
