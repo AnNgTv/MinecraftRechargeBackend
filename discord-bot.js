@@ -20,7 +20,7 @@ const RANK_ROLE_MAP = (() => {
 
 if (!TOKEN) {
   console.log('[Discord] Bot disabled: DISCORD_BOT_TOKEN is not configured.');
-  module.exports = { startDiscordBot: async () => false, sendSupportFeedback: async () => { throw new Error('DISCORD_BOT_DISABLED'); } };
+  module.exports = { startDiscordBot: async () => false };
 } else {
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
@@ -254,15 +254,5 @@ if (!TOKEN) {
       clearTimeout(timer);
     }
   }
-  async function sendSupportFeedback(channelId, embed) {
-    if (!client.isReady()) throw new Error('DISCORD_NOT_READY');
-    const channel = await client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased() || typeof channel.send !== 'function') {
-      throw new Error('DISCORD_FEEDBACK_CHANNEL_UNAVAILABLE');
-    }
-    const message = await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
-    return { messageId: message.id };
-  }
-
-  module.exports = { startDiscordBot, sendSupportFeedback };
+  module.exports = { startDiscordBot };
 }
