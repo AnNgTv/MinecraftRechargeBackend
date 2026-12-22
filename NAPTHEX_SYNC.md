@@ -30,7 +30,7 @@ In the NapTheX server config:
 ```yaml
 backend-sync:
   enable: true
-  url: "https://minecraftrechargebackend.onrender.com"
+  url: "https://YOUR-API-DOMAIN"
   shared-key: "same-value-as-PLUGIN_SHARED_KEY"
 ```
 
