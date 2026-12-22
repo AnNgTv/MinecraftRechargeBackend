@@ -1,50 +1,50 @@
-# NIGHTMARE TCYT Discord Bot Setup
+# NIGHTMARE TCYT Discord integration
 
-The Discord bot runs inside the existing MinecraftRechargeBackend process. No second hosting service is required for the first deployment. On a sleeping/free web service, Discord Gateway availability is not guaranteed 24/7.
+The Discord Gateway runs in the existing dedicated Render service **`nightmare-discord-bot`**, repository `AnNgTv/discord-bot`. The MinecraftRechargeBackend remains responsible for Discord OAuth linking, player lookups, staff security events, and website APIs. Do not start a second Gateway client with the same token in the backend service.
 
-## 1. Create the Discord application
+## 1. Existing bot service
 
-1. Open https://discord.com/developers/applications and create an application named NIGHTMARE TCYT.
-2. In OAuth2, add this exact redirect URL:
-   `https://minecraftrechargebackend.onrender.com/api/discord/callback`
-3. In the Bot page, add a bot user and copy its token directly into Render Environment as `DISCORD_BOT_TOKEN`. Never paste the token into chat, GitHub, or this file.
-4. Enable **Server Members Intent**. This is used for welcome events and periodic role synchronization.
-5. Invite the bot to the NIGHTMARE TCYT server with OAuth2 scopes `bot` and `applications.commands`. Grant View Channels, Send Messages, Embed Links, Read Message History, and Manage Roles. Keep the bot's highest role above the verified and rank roles it manages.
+Keep the existing Render service connected to:
+- Repository: `https://github.com/AnNgTv/discord-bot`
+- Build command: `npm install`
+- Start command: `npm start`
+- Health endpoint: `/health`
+- Public URL: `https://nightmare-discord-bot.onrender.com`
 
-## 2. Render environment
+The bot service already exposes the authenticated `POST /internal/support-feedback` relay used by the website. It validates the shared key and configured feedback channel before sending the rating embed.
 
-Add these values to the existing MinecraftRechargeBackend web service. Keep secrets private:
+## 2. Environment variables
 
-- `DISCORD_BOT_TOKEN`: bot token from the Developer Portal.
-- `DISCORD_BOT_SHARED_KEY`: a new random secret shared only by this backend and its bot module.
-- `DISCORD_CLIENT_ID`: application ID.
-- `DISCORD_CLIENT_SECRET`: OAuth2 client secret.
-- `DISCORD_REDIRECT_URI`: `https://minecraftrechargebackend.onrender.com/api/discord/callback`.
-- `DISCORD_SUPPORT_PAGE_URL`: `https://anngtv.github.io/nmtcyt.github.io/support/`.
-- `DISCORD_API_BASE`: `https://minecraftrechargebackend.onrender.com`.
+On the **MinecraftRechargeBackend** Render service:
+- `DISCORD_BOT_SHARED_KEY`: random shared secret.
+- `DISCORD_BOT_SERVICE_URL=https://nightmare-discord-bot.onrender.com`
+- `DISCORD_SUPPORT_FEEDBACK_CHANNEL_ID`: private feedback channel ID.
+- `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_REDIRECT_URI=https://minecraftrechargebackend.onrender.com/api/discord/callback`.
+
+On the **nightmare-discord-bot** Render service:
+- `BANK_TOKEN`: Bank bot token (or retain the existing legacy `TOKEN` setting).
+- `NIGHTMARE_TOKEN`: NIGHTMARE TCYT bot token.
+- `DISCORD_BOT_SHARED_KEY`: exactly the same shared secret as the backend.
+- `BACKEND_URL=https://minecraftrechargebackend.onrender.com`
 - `DISCORD_GUILD_ID`: NIGHTMARE TCYT server ID.
-- `DISCORD_STAFF_ROLE_IDS`: comma-separated IDs of staff roles allowed to approve credit requests.
-- `DISCORD_VERIFIED_ROLE_ID`: role granted after account linking.
-- `DISCORD_WELCOME_CHANNEL_ID`: optional welcome channel ID.
-- `DISCORD_CREDIT_CHANNEL_ID`: channel for pending credit request notifications.
-- `DISCORD_RANK_ROLE_MAP`: JSON object mapping exact Minecraft rank names to Discord role IDs, for example `{"vip":"111111111111111111","mvp":"222222222222222222"}`. Replace example IDs and rank names with real values.
+- `DISCORD_VERIFIED_ROLE_ID`: verified role ID.
+- `DISCORD_WELCOME_CHANNEL_ID`: optional welcome channel.
+- `DISCORD_SECURITY_CHANNEL_ID`: private staff security-alert channel.
+- `DISCORD_STAFF_ROLE_IDS`: comma-separated staff role IDs.
+- `DISCORD_RANK_ROLE_MAP`: JSON mapping exact Minecraft rank names to Discord role IDs.
+- `DISCORD_SUPPORT_URL=https://anngtv.github.io/nmtcyt.github.io/support/`
+- `DISCORD_SUPPORT_FEEDBACK_CHANNEL_ID`: same feedback channel ID configured in the backend.
+- `CREDIT_REVIEW_CHANNEL_ID`, `CREDIT_REVIEW_ROLE_IDS`, and `CREDIT_REVIEW_POLL_MS` for the Bank bot's credit review.
 
-Generate a shared secret in Termux with `openssl rand -hex 32`. Use the same output for `DISCORD_BOT_SHARED_KEY` in Render only.
+Never put bot tokens or shared keys in GitHub. Set the same `DISCORD_BOT_SHARED_KEY` in both Render services.
 
-## 3. Deployment
+## 3. Bot behavior
 
-Deploy the latest `master` branch. The backend creates the Discord link tables automatically. Use `npm install` as the build command if the Render service is configured with `npm ci`, because the dependency lockfile must be refreshed after adding discord.js.
+- Bank bot: credit notifications and approve/reject buttons.
+- NIGHTMARE TCYT bot: welcome messages, `/ping`, `/verify`, `/sync`, and rank synchronization.
+- Website support ratings: delivered to the configured private feedback channel through the authenticated relay.
+- QTV security events: delivered to the configured private security channel.
 
-## 4. Current bot commands
+## 4. Hosting limitation
 
-- `/ping`: bot health response.
-- `/verify`: opens the website support page where the Minecraft account owner starts Discord OAuth2 linking.
-- `/sync`: refreshes the caller's verified and rank roles.
-- `/credits`: staff-only view of pending credit requests.
-- Pending credit requests are posted to the configured credit channel with approve/reject buttons. Staff role IDs are checked again on every action.
-
-Ticket handling and wider moderation tools are intentionally not enabled until the website ticket system and staff permissions are finalized.
-
-## 5. Free-hosting limitation
-
-The bot shares the existing Render web process. If that service sleeps, the bot disconnects and reconnects when the service wakes. This is a no-extra-hosting starting point, not a 24/7 guarantee.
+The existing bot service is on a free plan and may sleep during inactivity. Its uptime is not guaranteed 24/7.

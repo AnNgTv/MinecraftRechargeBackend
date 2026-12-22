@@ -12,7 +12,7 @@ const STAFF_ROLES = (process.env.DISCORD_STAFF_ROLE_IDS || '').split(',').map(x 
 const VERIFIED_ROLE = process.env.DISCORD_VERIFIED_ROLE_ID || '';
 const WELCOME_CHANNEL = process.env.DISCORD_WELCOME_CHANNEL_ID || '';
 const CREDIT_CHANNEL = process.env.DISCORD_CREDIT_CHANNEL_ID || '';
-const SUPPORT_URL = process.env.DISCORD_SUPPORT_URL || 'https://anngtv.github.io/nmtcyt.github.io/support/';
+const SUPPORT_URL = process.env.DISCORD_SUPPORT_URL || process.env.DISCORD_SUPPORT_PAGE_URL || 'https://anngtv.github.io/nmtcyt.github.io/support/';
 const RANK_ROLE_MAP = (() => {
   try { return JSON.parse(process.env.DISCORD_RANK_ROLE_MAP || '{}'); }
   catch (_) { console.error('[Discord] DISCORD_RANK_ROLE_MAP is not valid JSON'); return {}; }

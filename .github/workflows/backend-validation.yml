@@ -1,0 +1,28 @@
+name: Backend validation
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [feature/napthex-sepay-bridge]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Check JavaScript syntax
+        run: |
+          for file in *.js; do node --check "$file"; done
+          for file in test/*.js; do node --check "$file"; done
+      - name: Run automated tests
+        run: npm test

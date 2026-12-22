@@ -1186,7 +1186,12 @@ registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, requirePlugi
 registerServerControl(app, authenticateToken, requireWebsiteOwner, executeMcCommand);
 
 registerPayments(app, pool, authenticateToken, executeMcCommand, requireAdminKey)
-    .then(() => console.log('Payment order schema ready'))
+    .then(() => {
+        console.log('Payment order schema ready');
+        const { registerPluginPayments } = require('./plugin-payments');
+        registerPluginPayments(app, pool, requirePluginKey);
+        console.log('Minecraft plugin payment bridge ready');
+    })
     .catch(err => console.error('Payment order schema unavailable:', err.code || 'DB_ERROR'));
 
 
