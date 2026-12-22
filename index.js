@@ -203,12 +203,18 @@ async function ensureCardRechargeSchema() {
                 updated_at DATETIME NULL,
                 credited_at DATETIME NULL,
                 discord_notified_at DATETIME NULL,
+                provider_transaction_id VARCHAR(120) NULL,
                 INDEX idx_card_recharge_user (username, created_at),
                 INDEX idx_card_recharge_status (status, created_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
             await pool.query("ALTER TABLE nightmare_card_recharges MODIFY source ENUM('live','legacy','napthex') NOT NULL DEFAULT 'live'");
-            try { await pool.query('ALTER TABLE nightmare_card_recharges ADD COLUMN discord_notified_at DATETIME NULL'); }
-            catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
+            for (const column of [
+                ['discord_notified_at', 'DATETIME NULL'],
+                ['provider_transaction_id', 'VARCHAR(120) NULL']
+            ]) {
+                try { await pool.query(`ALTER TABLE nightmare_card_recharges ADD COLUMN ${column[0]} ${column[1]}`); }
+                catch (err) { if (err.code !== 'ER_DUP_FIELDNAME') throw err; }
+            }
             try {
                 const legacy = JSON.parse(fs.readFileSync(RECHARGE_TX_FILE, 'utf8'));
                 if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
@@ -287,15 +293,16 @@ app.post('/internal/plugin/napthex/recharges', requirePluginKey, async (req, res
     try {
         await ensureCardRechargeSchema();
         const [insert] = await pool.execute(`INSERT IGNORE INTO nightmare_card_recharges
-            (request_id, username, telco, requested_value, status, source, provider_status, credited_at, updated_at)
-            VALUES (?, ?, ?, ?, 'credited', 'napthex', 'napthex:approved', NOW(), NOW())`,
-            [requestId, username, cardType, value]);
+            (request_id, username, telco, requested_value, status, source, provider_status, provider_transaction_id, credited_at, updated_at)
+            VALUES (?, ?, ?, ?, 'credited', 'napthex', 'napthex:approved', ?, NOW(), NOW())`,
+            [requestId, username, cardType, value, transaction_id || null]);
         const [rows] = await pool.execute(
-            'SELECT username, telco, requested_value, status, source FROM nightmare_card_recharges WHERE request_id=? LIMIT 1',
+            'SELECT username, telco, requested_value, status, source, provider_transaction_id FROM nightmare_card_recharges WHERE request_id=? LIMIT 1',
             [requestId]);
         const existing = rows[0];
         if (!existing || String(existing.username).toLowerCase() !== username.toLowerCase() ||
-            Number(existing.requested_value) !== value || existing.source !== 'napthex') {
+            Number(existing.requested_value) !== value || String(existing.telco).toUpperCase() !== cardType || existing.source !== 'napthex' ||
+            (transaction_id && existing.provider_transaction_id && existing.provider_transaction_id !== transaction_id)) {
             return res.status(409).json({ status: 'error', message: 'Recharge request ID conflicts with an existing record' });
         }
         return res.json({ status: 'success', recorded: insert.affectedRows === 1, duplicate: insert.affectedRows !== 1 });
