@@ -55,10 +55,12 @@ function registerPluginPayments(app, pool, requirePluginKey) {
         return res.status(409).json({ status: 'error', message: 'You already have a pending payment order.', pendingOrderId: pending[0].id });
       }
 
-      const type = destination === 'wallet' ? 'recharge' : 'donation';
+      // The first direct-Point deposit gets the existing one-time 5% bonus.
+      // Later direct-Point deposits remain available as regular 'server' orders.
       const basePoints = Math.floor((amount / 1000) * rate);
-      let bonusPercent = type === 'donation' ? eventBonus : 0;
-      if (type === 'donation') {
+      let type = destination === 'wallet' ? 'recharge' : 'server';
+      let bonusPercent = destination === 'points' ? eventBonus : 0;
+      if (destination === 'points') {
         const [claims] = await conn.execute(
           'SELECT order_id FROM nightmare_server_bonus_claims WHERE LOWER(username)=LOWER(?) LIMIT 1',
           [username]
@@ -67,21 +69,12 @@ function registerPluginPayments(app, pool, requirePluginKey) {
           "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type IN ('server','donation') AND status IN ('paid','fulfilled') LIMIT 1",
           [username]
         );
-        const [pendingDonation] = await conn.execute(
-          "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND transaction_type='donation' AND status='pending' AND expires_at>NOW() LIMIT 1",
-          [username]
-        );
-        if (claims.length || history.length || pendingDonation.length) {
-          await conn.rollback();
-          return res.status(409).json({
-            status: 'error',
-            message: claims.length || history.length
-              ? 'First-time server bonus has already been used.'
-              : 'A first-time bonus payment is already pending.'
-          });
+        if (!claims.length && !history.length) {
+          type = 'donation';
+          bonusPercent += 5;
         }
-        bonusPercent += 5;
       }
+
       const bonusPoints = Math.floor(basePoints * bonusPercent / 100);
       const totalPoints = basePoints + bonusPoints;
       const id = crypto.randomUUID();
