@@ -34,18 +34,20 @@ function registerPluginPayments(app, pool, requirePluginKey) {
 
     let conn;
     try {
-      const [players] = await pool.execute(
-        'SELECT minecraft_uuid FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1',
+      conn = await pool.getConnection();
+      await conn.beginTransaction();
+      // Lock the player's sync row so simultaneous requests cannot create
+      // multiple active payment orders for the same Minecraft account.
+      const [players] = await conn.execute(
+        'SELECT minecraft_uuid FROM nightmare_player_sync WHERE LOWER(username)=LOWER(?) ORDER BY synced_at DESC LIMIT 1 FOR UPDATE',
         [username]
       );
       if (!players.length) {
+        await conn.rollback();
         return res.status(409).json({ status: 'error', message: 'Player has not synchronized with the Minecraft server yet.' });
       }
-
-      conn = await pool.getConnection();
-      await conn.beginTransaction();
       const [pending] = await conn.execute(
-        "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND status='pending' AND expires_at>NOW() LIMIT 1 FOR UPDATE",
+        "SELECT id FROM nightmare_payment_orders WHERE LOWER(username)=LOWER(?) AND status='pending' AND expires_at>NOW() LIMIT 1",
         [username]
       );
       if (pending.length) {
