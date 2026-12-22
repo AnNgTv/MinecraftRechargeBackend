@@ -299,20 +299,40 @@ function requireWebsiteOwner(req, res, next) {
 
 // New card recharge totals and history are derived from credited MySQL transactions.
 
-// Hàm gửi lệnh đến Minecraft Server qua RCON
+// Send a command to Minecraft Server through RCON.
+// Always close the socket, including when send() fails. Also reject explicit
+// command-error replies: RCON can resolve successfully even when Minecraft
+// responds with "Unknown command" or a permission/usage error.
 async function executeMcCommand(command) {
+    let rcon;
     try {
-        const rcon = await Rcon.connect({
+        if (!process.env.RCON_HOST || !process.env.RCON_PORT || !process.env.RCON_PASSWORD) {
+            throw new Error('RCON_NOT_CONFIGURED');
+        }
+        rcon = await Rcon.connect({
             host: process.env.RCON_HOST,
-            port: parseInt(process.env.RCON_PORT),
+            port: parseInt(process.env.RCON_PORT, 10),
             password: process.env.RCON_PASSWORD,
         });
         const response = await rcon.send(command);
-        await rcon.end();
+        const message = String(response ?? '').trim();
+        const rejected = /^(unknown or incomplete command|unknown command|incorrect argument|invalid argument|you do not have permission|no permission|not enough permission|usage:|an internal error occurred)/i;
+        if (rejected.test(message)) {
+            const error = new Error('RCON_COMMAND_REJECTED');
+            error.code = 'RCON_COMMAND_REJECTED';
+            throw error;
+        }
         return response;
     } catch (err) {
-        console.error('RCON Error:', err);
+        console.error('[RCON] Command failed:', err.code || err.message || 'RCON_ERROR');
         throw err;
+    } finally {
+        if (rcon) {
+            try { await rcon.end(); }
+            catch (closeError) {
+                console.warn('[RCON] Connection close failed:', closeError.code || 'RCON_CLOSE_ERROR');
+            }
+        }
     }
 }
 
