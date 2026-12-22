@@ -40,23 +40,43 @@ test('rejects invalid amount before opening a database connection', async () => 
 });
 
 test('rejects duplicate active order for the same player', async () => {
-  const conn = {
-    beginTransaction: async () => {},
-    rollback: async () => {},
-    release: () => {},
-    execute: async (sql) => {
-      if (sql.includes('SELECT minecraft_uuid')) return [[{ minecraft_uuid: 'uuid' }], []];
-      if (sql.includes("status='pending'")) return [[{ id: 'existing-order' }], []];
-      throw new Error('Unexpected SQL: ' + sql);
-    }
+  const previous = {
+    BANK_BIN: process.env.BANK_BIN,
+    BANK_ACCOUNT: process.env.BANK_ACCOUNT,
+    BANK_ACCOUNT_NAME: process.env.BANK_ACCOUNT_NAME,
+    SEPAY_WEBHOOK_SECRET: process.env.SEPAY_WEBHOOK_SECRET,
+    SEPAY_ACCOUNT_NUMBER: process.env.SEPAY_ACCOUNT_NUMBER
   };
-  const routes = setup({ getConnection: async () => conn });
-  const res = response();
-  await routes.get('POST /internal/plugin/payments/orders')(
-    { body: { username: 'DuongZX', amount: 10000, destination: 'points' } }, res
-  );
-  assert.equal(res.statusCode, 409);
-  assert.equal(res.body.pendingOrderId, 'existing-order');
+  Object.assign(process.env, {
+    BANK_BIN: '970422',
+    BANK_ACCOUNT: '123456789',
+    BANK_ACCOUNT_NAME: 'NIGHTMARE',
+    SEPAY_WEBHOOK_SECRET: 'test-secret',
+    SEPAY_ACCOUNT_NUMBER: '123456789'
+  });
+  try {
+    const conn = {
+      beginTransaction: async () => {},
+      rollback: async () => {},
+      release: () => {},
+      execute: async (sql) => {
+        if (sql.includes('SELECT minecraft_uuid')) return [[{ minecraft_uuid: 'uuid' }], []];
+        if (sql.includes("status='pending'")) return [[{ id: 'existing-order' }], []];
+        throw new Error('Unexpected SQL: ' + sql);
+      }
+    };
+    const routes = setup({ getConnection: async () => conn });
+    const res = response();
+    await routes.get('POST /internal/plugin/payments/orders')(
+      { body: { username: 'DuongZX', amount: 10000, destination: 'points' } }, res
+    );
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.pendingOrderId, 'existing-order');
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
 });
 
 test('creates a first-time points order with the configured bonus', async () => {
