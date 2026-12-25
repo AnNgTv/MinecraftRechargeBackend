@@ -113,9 +113,9 @@ function translate(sql) {
   let q = original
     .replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
     .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
-    .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
-    .replace(/\bINT\s+UNSIGNED\b/gi, 'INTEGER')
-    .replace(/\bSMALLINT\s+UNSIGNED\b/gi, 'SMALLINT')
+    .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'NUMERIC(20,0)')
+    .replace(/\bINT\s+UNSIGNED\b/gi, 'BIGINT')
+    .replace(/\bSMALLINT\s+UNSIGNED\b/gi, 'INTEGER')
     .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
     .replace(/\bUNSIGNED\b/gi, '')
     .replace(/(\bSMALLINT)\s+\)/gi, '$1)')
@@ -138,6 +138,10 @@ function translate(sql) {
   q = q.replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, 'INSERT INTO');
   q = q.replace(/\bMODIFY\s+([A-Za-z_][\w]*)\s+TEXT\b/gi, 'ALTER COLUMN $1 TYPE TEXT');
   q = q.replace(/\bADD\s+UNIQUE\s+KEY\s+"?([A-Za-z_][\w]*)"?\s*\(([^)]+)\)/gi, 'ADD CONSTRAINT $1 UNIQUE ($2)');
+  // MySQL IF(condition, true_value, false_value) -> PostgreSQL CASE.
+  // Current application queries use simple, comma-free conditions and branches.
+  q = q.replace(/\bIF\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,\s*([^()]+?)\s*\)/gi,
+    (_, condition, whenTrue, whenFalse) => `CASE WHEN ${condition.trim()} THEN ${whenTrue.trim()} ELSE ${whenFalse.trim()} END`);
   q = q.replace(/\bIFNULL\s*\(/gi, 'COALESCE(');
   q = q.replace(/\bNOW\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
   q = replacePlaceholders(q);
