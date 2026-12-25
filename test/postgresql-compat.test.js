@@ -11,6 +11,13 @@ test('converts MySQL placeholders and common date expressions', () => {
   );
 });
 
+test('converts DATE_SUB for rolling leaderboard windows', () => {
+  assert.equal(
+    translate('SELECT * FROM orders WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)'),
+    "SELECT * FROM orders WHERE created_at >= (CURRENT_TIMESTAMP - INTERVAL '7 day')"
+  );
+});
+
 test('converts MySQL enum, engine, unsigned and update timestamp syntax', () => {
   const sql = translate("CREATE TABLE IF NOT EXISTS example (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, state ENUM('pending','done') NOT NULL DEFAULT 'pending', count BIGINT UNSIGNED NOT NULL DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
   assert.match(sql, /id BIGSERIAL PRIMARY KEY/i);
