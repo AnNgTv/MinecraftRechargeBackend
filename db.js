@@ -109,8 +109,6 @@ function translate(sql) {
   const original = String(sql).trim().replace(/;+\s*$/, '');
   const modify = translateModify(original);
   if (modify) return modify;
-  if (/\bON\s+UPDATE\s+CURRENT_TIMESTAMP\b/i.test(original)) {
-  }
   let q = original
     .replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
     .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
