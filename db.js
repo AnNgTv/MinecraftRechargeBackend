@@ -20,7 +20,7 @@ function splitTopLevel(input) {
   return parts.filter(Boolean);
 }
 
-function convertCreateTable(sql) {
+function convertCreateTable(sql, originalSql = sql) {
   const match = sql.match(/^(CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+[\w"]+\s*)\(([\s\S]*)\)([\s\S]*)$/i);
   if (!match) return [sql];
   const head = match[1], body = match[2], tail = match[3];
@@ -34,6 +34,15 @@ function convertCreateTable(sql) {
   const statements = [head + '(' + kept.join(', ') + ')' + tail];
   if (table) for (const ix of indexes) {
     statements.push('CREATE ' + (ix.unique ? 'UNIQUE ' : '') + 'INDEX IF NOT EXISTS "' + ix.name + '" ON "' + table + '" (' + ix.columns + ')');
+  }
+  const updateColumns = [...String(originalSql).matchAll(/(?:^|,)\\s*([A-Za-z_][\\w]*)\\s+(?:TIMESTAMP|DATETIME)[^,]*?\\bON\\s+UPDATE\\s+CURRENT_TIMESTAMP(?:\\(\\))?/gi)].map(m => m[1]);
+  for (const column of updateColumns) {
+    const safe = (table + '_' + column).replace(/[^A-Za-z0-9_]/g, '_').toLowerCase();
+    const fn = 'nmtcyt_touch_' + safe;
+    const trigger = 'nmtcyt_trg_' + safe;
+    statements.push('CREATE OR REPLACE FUNCTION "' + fn + '"() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN NEW."' + column + '" = CURRENT_TIMESTAMP; RETURN NEW; END; $');
+    statements.push('DROP TRIGGER IF EXISTS "' + trigger + '" ON "' + table + '"');
+    statements.push('CREATE TRIGGER "' + trigger + '" BEFORE UPDATE ON "' + table + '" FOR EACH ROW EXECUTE FUNCTION "' + fn + '"()');
   }
   return statements;
 }
@@ -174,7 +183,7 @@ function createPool() {
     const introspection = rewriteIntrospection(sql);
     const statements = introspection ? [introspection.sql] : (
       /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(String(sql).trim())
-        ? convertCreateTable(translate(sql)) : [translate(sql)]
+        ? convertCreateTable(translate(sql), sql) : [translate(sql)]
     );
     let result;
     for (const statement of statements) {
