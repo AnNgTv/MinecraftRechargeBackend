@@ -146,7 +146,7 @@ function translate(sql) {
   if (modify) return modify;
   let q = original
     .replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
-    .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
+    .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
     .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'NUMERIC(20,0)')
     .replace(/\bINT\s+UNSIGNED\b/gi, 'BIGINT')
     .replace(/\bSMALLINT\s+UNSIGNED\b/gi, 'INTEGER')
