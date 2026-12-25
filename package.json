@@ -21,7 +21,7 @@
     "jsonwebtoken": "^9.0.3",
     "rcon-client": "^4.2.5",
     "ssh2": "^1.16.0",
-    "basic-ftp": "^5.0.5",
+    "basic-ftp": "^6.2.8",
     "discord.js": "^14.19.3",
     "pg": "^8.16.3"
   }
