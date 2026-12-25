@@ -60,6 +60,7 @@ function translateModify(sql) {
   let type = definition.replace(/\bNOT\s+NULL\b|\bNULL\b|\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?)/ig, '').trim();
   type = type.replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/i, 'TEXT')
     .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
+    .replace(/\bUNSIGNED\b/gi, '')
     .replace(/\bDATETIME\b/i, 'TIMESTAMP')
     .replace(/\bUNSIGNED\b/ig, '');
   if (!type) throw new Error('Unsupported MySQL MODIFY definition: ' + sql);
