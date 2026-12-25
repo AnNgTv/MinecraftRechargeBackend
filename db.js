@@ -54,7 +54,7 @@ function translateModify(sql) {
   const table = m[1].replace(/[`"]/g, '');
   const column = m[2].replace(/[`"]/g, '');
   let definition = m[3].trim().replace(/;\s*$/, '');
-  const defaultMatch = definition.match(/\\bDEFAULT\\s+('(?:''|[^'])*'|[-+]?\\d+(?:\\.\\d+)?|CURRENT_TIMESTAMP(?:\\(\\))?|NULL)/i);
+  const defaultMatch = definition.match(/\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?|NULL)/i);
   const notNull = /\bNOT\s+NULL\b/i.test(definition);
   const nullable = /\bNULL\b/i.test(definition) && !notNull;
   let type = definition.replace(/\bNOT\s+NULL\b|\bNULL\b|\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?)/ig, '').trim();
