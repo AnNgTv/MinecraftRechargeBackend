@@ -59,7 +59,9 @@ function translate(sql) {
   q = q.replace(/\bADD\s+UNIQUE\s+KEY\s+"?([A-Za-z_][\w]*)"?\s*\(([^)]+)\)/gi, 'ADD CONSTRAINT $1 UNIQUE ($2)');
   q = q.replace(/\bIFNULL\s*\(/gi, 'COALESCE(');
   q = q.replace(/\bNOW\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
-  q = q.replace(/\?/g, () => '
+  q = q.replace(/\?/g, () => '$' + (++translate.paramIndex));
+  if (ignoreInsert && !/\bON\s+CONFLICT\b/i.test(q)) q += ' ON CONFLICT DO NOTHING';
+  return q;
 }
 translate.paramIndex = 0;
 
