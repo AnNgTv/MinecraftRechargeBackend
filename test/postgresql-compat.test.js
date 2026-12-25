@@ -22,7 +22,7 @@ test('converts MySQL enum, engine, unsigned and update timestamp syntax', () => 
   const sql = translate("CREATE TABLE IF NOT EXISTS example (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, state ENUM('pending','done') NOT NULL DEFAULT 'pending', count BIGINT UNSIGNED NOT NULL DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
   assert.match(sql, /id BIGSERIAL PRIMARY KEY/i);
   assert.match(sql, /state TEXT NOT NULL/i);
-  assert.match(sql, /count BIGINT NOT NULL/i);
+  assert.match(sql, /count NUMERIC\\(20,0\\) NOT NULL/i);
   assert.doesNotMatch(sql, /ENGINE=|CHARSET|ON UPDATE|AUTO_INCREMENT|UNSIGNED/i);
 });
 
@@ -90,7 +90,7 @@ test('preserves MySQL unsigned integer ranges in PostgreSQL types', () => {
   assert.match(sql, /big NUMERIC\(20,0\) NOT NULL/i);
   assert.match(sql, /medium BIGINT NOT NULL/i);
   assert.match(sql, /small INTEGER NOT NULL/i);
-  assert.match(sql, /tiny SMALLINT NOT NULL/i);
+  assert.match(sql, /tiny SMALLINT\\s+NOT NULL/i);
 });
 
 test('converts MySQL IF expressions used by delivery status updates', () => {
