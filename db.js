@@ -34,6 +34,7 @@ function convertCreateTable(sql) {
 }
 
 function translate(sql) {
+  if (/^ALTER\s+TABLE\s+[\w\"]+\s+MODIFY\s+/i.test(String(sql).trim())) return 'SELECT 1';
   let q = String(sql).trim().replace(/;+\s*$/, '');
   q = q.replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
        .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
@@ -52,8 +53,14 @@ function translate(sql) {
   q = q.replace(/SUM\s*\(\s*([A-Za-z_][\w.]*)\s*=\s*'([^']*)'\s*\)/gi,
     (_, col, value) => "SUM((" + col + " = '" + value + "')::int)");
   const ignoreInsert = /\bINSERT\s+IGNORE\s+INTO\b/i.test(q);
+  const hasDuplicateUpdate = /ON\s+DUPLICATE\s+KEY\s+UPDATE\s+/i.test(q);
+  const insertColumns = q.match(/\bINSERT\s+INTO\s+[\w.]+\s*\(\s*"?([A-Za-z_][\w]*)/i);
+  const conflictColumn = insertColumns?.[1];
   q = q.replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, 'INSERT INTO');
-  q = q.replace(/ON\s+DUPLICATE\s+KEY\s+UPDATE\s+/i, 'ON CONFLICT DO UPDATE SET ');
+  if (hasDuplicateUpdate) {
+    if (!conflictColumn) throw new Error('Cannot infer PostgreSQL conflict key for MySQL ON DUPLICATE KEY UPDATE.');
+    q = q.replace(/ON\s+DUPLICATE\s+KEY\s+UPDATE\s+/i, 'ON CONFLICT ("' + conflictColumn + '") DO UPDATE SET ');
+  }
   q = q.replace(/\bVALUES\s*\(\s*([A-Za-z_][\w]*)\s*\)/gi, 'EXCLUDED.$1');
   q = q.replace(/\bMODIFY\s+([A-Za-z_][\w]*)\s+TEXT\b/gi, 'ALTER COLUMN $1 TYPE TEXT');
   q = q.replace(/\bADD\s+UNIQUE\s+KEY\s+"?([A-Za-z_][\w]*)"?\s*\(([^)]+)\)/gi, 'ADD CONSTRAINT $1 UNIQUE ($2)');
