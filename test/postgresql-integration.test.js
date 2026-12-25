@@ -15,7 +15,12 @@ test('runs translated DDL and queries against a real PostgreSQL database', async
   assert.ok(expires[0][0].expires_at instanceof Date || typeof expires[0][0].expires_at === 'string');
 
   await pool.execute('INSERT IGNORE INTO ' + table + ' (username,status,expires_at) VALUES (?,?,DATE_ADD(NOW(), INTERVAL 30 MINUTE))', ['player-one', 'pending']);
-  await pool.execute('INSERT IGNORE INTO ' + table + ' (username,status,expires_at) VALUES (?,?,DATE_ADD(NOW(), INTERVAL 30 MINUTE))', ['player-one', 'done']);\n  const [beforeUpdate] = await pool.query('SELECT updated_at FROM ' + table + ' WHERE username=?', ['player-one']);\n  await pool.query('SELECT pg_sleep(0.02)');\n  await pool.execute('UPDATE ' + table + ' SET status=? WHERE username=?', ['done', 'player-one']);\n  const [afterUpdate] = await pool.query('SELECT updated_at FROM ' + table + ' WHERE username=?', ['player-one']);\n  assert.ok(new Date(afterUpdate[0].updated_at) > new Date(beforeUpdate[0].updated_at));
+  await pool.execute('INSERT IGNORE INTO ' + table + ' (username,status,expires_at) VALUES (?,?,DATE_ADD(NOW(), INTERVAL 30 MINUTE))', ['player-one', 'done']);
+  const [beforeUpdate] = await pool.query('SELECT updated_at FROM ' + table + ' WHERE username=?', ['player-one']);
+  await pool.query('SELECT pg_sleep(0.02)');
+  await pool.execute('UPDATE ' + table + ' SET status=? WHERE username=?', ['done', 'player-one']);
+  const [afterUpdate] = await pool.query('SELECT updated_at FROM ' + table + ' WHERE username=?', ['player-one']);
+  assert.ok(new Date(afterUpdate[0].updated_at) > new Date(beforeUpdate[0].updated_at));
 
   const [afterIgnore] = await pool.query('SELECT COUNT(*) AS total FROM ' + table);
   const [active] = await pool.query('SELECT active FROM ' + table + ' WHERE username=?', ['player-one']);
