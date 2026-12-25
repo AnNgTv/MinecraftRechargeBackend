@@ -10,7 +10,7 @@ const path = require('path');
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const mysql = require('mysql2/promise');
+const { createPool } = require('./db');
 const crypto = require('crypto');
 
 const app = express();
@@ -37,19 +37,8 @@ if (!JWT_SECRET) {
     throw new Error('JWT_SECRET is required. Configure it in the production environment.');
 }
 
-// Cấu hình MySQL (AuthMe)
-if (!process.env.DB_PASS) {
-    throw new Error('DB_PASS is required. Configure the production database password in the environment.');
-}
-const dbConfig = {
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: parseInt(process.env.DB_PORT || '3306'),
-    user: process.env.DB_USER || 'authme',
-    password: process.env.DB_PASS,
-    database: process.env.DB_NAME || 'authme'
-};
-
-const pool = mysql.createPool(dbConfig);
+// PostgreSQL connection shared by backend modules.
+const pool = createPool();
 const PLUGIN_SHARED_KEY = process.env.PLUGIN_SHARED_KEY || '';
 const ADMIN_SHARED_KEY = process.env.ADMIN_SHARED_KEY || process.env['admin-shared-key'] || '';
 const DISCORD_BOT_SHARED_KEY = process.env.DISCORD_BOT_SHARED_KEY || '';
