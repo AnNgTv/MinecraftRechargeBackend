@@ -227,8 +227,16 @@ function createPool() {
     for (const statement of statements) {
       try { result = await client.query(statement, introspection ? introspection.params : params); }
       catch (err) {
-        if (err.code === '42701') err.code = 'ER_DUP_FIELDNAME';
-        if (err.code === '42P07') err.code = 'ER_TABLE_EXISTS_ERROR';
+        // Preserve the MySQL-style error codes expected by existing route handlers.
+        const pgErrorMap = {
+          '23505': 'ER_DUP_ENTRY',
+          '23503': 'ER_NO_REFERENCED_ROW_2',
+          '23502': 'ER_BAD_NULL_ERROR',
+          '42701': 'ER_DUP_FIELDNAME',
+          '42703': 'ER_BAD_FIELD_ERROR',
+          '42P07': 'ER_TABLE_EXISTS_ERROR'
+        };
+        if (pgErrorMap[err.code]) err.code = pgErrorMap[err.code];
         throw err;
       }
     }
