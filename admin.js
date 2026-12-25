@@ -35,7 +35,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       if(conflicts.some(row=>String(row.minecraft_username).toLowerCase()!==String(member.username).toLowerCase()||String(row.discord_user_id)!==discordUserId))
         return res.status(409).json({status:'error',message:'Minecraft hoặc Discord này đã được liên kết với tài khoản khác. Hãy gỡ liên kết cũ trước.'});
       await pool.execute(`INSERT INTO nightmare_discord_links(minecraft_username,discord_user_id,discord_username,discord_global_name)
-        VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE discord_username=VALUES(discord_username),discord_global_name=VALUES(discord_global_name),linked_at=CURRENT_TIMESTAMP`,
+        VALUES(?,?,?,?) ON CONFLICT (minecraft_username) DO UPDATE SET discord_username=EXCLUDED.discord_username,discord_global_name=EXCLUDED.discord_global_name,linked_at=CURRENT_TIMESTAMP`,
         [member.username,discordUserId,discordUser.username.slice(0,64),typeof discordUser.global_name==='string'?discordUser.global_name.slice(0,64):null]);
       return res.json({status:'success',message:'Đã liên kết '+member.username+' với Discord '+discordUser.username+'.',
         link:{minecraftUsername:member.username,discordUserId,discordUsername:discordUser.username,discordGlobalName:discordUser.global_name||null}});
@@ -145,7 +145,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
       await ensureOwnerWalletSchema();
       conn=await pool.getConnection();
       await conn.beginTransaction();
-      await conn.execute('INSERT INTO nightmare_wallet_accounts(username,balance_vnd,total_deposited_vnd) VALUES(?,0,0) ON DUPLICATE KEY UPDATE username=VALUES(username)',[member.username]);
+      await conn.execute('INSERT INTO nightmare_wallet_accounts(username,balance_vnd,total_deposited_vnd) VALUES(?,0,0) ON CONFLICT (username) DO NOTHING',[member.username]);
       const [[wallet]]=await conn.execute('SELECT balance_vnd FROM nightmare_wallet_accounts WHERE username=? FOR UPDATE',[member.username]);
       const before=BigInt(wallet.balance_vnd);
       const delta=BigInt(amount);
@@ -241,7 +241,7 @@ function registerAdmin(app, pool, authenticateToken, requireWebsiteOwner, ensure
         if(!changed.affectedRows){await conn.rollback();return res.status(409).json({status:'error',message:'Giao dịch vừa được xử lý ở nơi khác.'});}
         if(order.transaction_type==='recharge'){
           await conn.execute(`INSERT INTO nightmare_wallet_accounts(username,balance_vnd,total_deposited_vnd) VALUES(?,?,?)
-            ON DUPLICATE KEY UPDATE balance_vnd=balance_vnd+VALUES(balance_vnd),total_deposited_vnd=total_deposited_vnd+VALUES(total_deposited_vnd)`,
+            ON CONFLICT (username) DO UPDATE SET balance_vnd=nightmare_wallet_accounts.balance_vnd+EXCLUDED.balance_vnd,total_deposited_vnd=nightmare_wallet_accounts.total_deposited_vnd+EXCLUDED.total_deposited_vnd`,
             [order.username,Number(order.amount_vnd),Number(order.amount_vnd)]);
           await conn.execute(`INSERT INTO nightmare_wallet_transactions(id,username,transaction_type,amount_vnd,points,reference_id,description)
             VALUES(?,?, 'deposit', ?,0,?,'Nạp tiền được Owner xác nhận')`,
