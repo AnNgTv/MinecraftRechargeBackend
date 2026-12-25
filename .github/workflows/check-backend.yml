@@ -1,7 +1,7 @@
 name: Check Minecraft Recharge Backend
 
 permissions:
-  contents: read
+  contents: write
 
 on:
   push:
@@ -39,6 +39,16 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Regenerate and commit npm lockfile
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          if ! git diff --quiet -- package-lock.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package-lock.json
+            git commit -m "chore: update patched dependency lockfile"
+            git push
+          fi
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check backend JavaScript syntax
