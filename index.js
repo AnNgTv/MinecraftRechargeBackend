@@ -344,12 +344,14 @@ function requireWebsiteOwner(req, res, next) {
 async function executeMcCommand(command) {
     let rcon;
     try {
-        if (!process.env.RCON_HOST || !process.env.RCON_PORT || !process.env.RCON_PASSWORD) {
+        const rconPort = Number(process.env.RCON_PORT || 25575);
+        if (!process.env.RCON_HOST || !process.env.RCON_PASSWORD ||
+            !Number.isInteger(rconPort) || rconPort < 1 || rconPort > 65535) {
             throw new Error('RCON_NOT_CONFIGURED');
         }
         rcon = await Rcon.connect({
             host: process.env.RCON_HOST,
-            port: parseInt(process.env.RCON_PORT, 10),
+            port: rconPort,
             password: process.env.RCON_PASSWORD,
         });
         const response = await rcon.send(command);
