@@ -1,17 +1,38 @@
 name: Check Minecraft Recharge Backend
 
+permissions:
+  contents: read
+
 on:
   push:
+    branches:
+      - feature/postgresql-migration
     paths:
       - '**/*.js'
       - 'package.json'
       - 'package-lock.json'
-      - '.github/workflows/check-backend.yml'
+      - '.github/workflows/**'
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 jobs:
   syntax:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,10 +43,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check backend JavaScript syntax
         run: |
-          node --check index.js
-          node --check admin.js
-          node --check payments.js
-          node --check news.js
-          node --check discord-bot.js
-          node --check simulate-recharge.js
-          node --check start-system.js
+          for file in *.js; do node --check "$file"; done
+          for file in test/*.js; do node --check "$file"; done
+      - name: Run unit and PostgreSQL integration tests
+        run: npm test

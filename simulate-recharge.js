@@ -29,7 +29,7 @@ async function executeMcCommand(command) {
     try {
         const rcon = await Rcon.connect({
             host: process.env.RCON_HOST,
-            port: parseInt(process.env.RCON_PORT),
+            port: Number(process.env.RCON_PORT || 25575),
             password: process.env.RCON_PASSWORD,
         });
         const response = await rcon.send(command);

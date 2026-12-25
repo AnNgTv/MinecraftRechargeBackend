@@ -10,7 +10,7 @@ const path = require('path');
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const mysql = require('mysql2/promise');
+const { createPool } = require('./db');
 const crypto = require('crypto');
 
 const app = express();
@@ -37,19 +37,8 @@ if (!JWT_SECRET) {
     throw new Error('JWT_SECRET is required. Configure it in the production environment.');
 }
 
-// Cấu hình MySQL (AuthMe)
-if (!process.env.DB_PASS) {
-    throw new Error('DB_PASS is required. Configure the production database password in the environment.');
-}
-const dbConfig = {
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: parseInt(process.env.DB_PORT || '3306'),
-    user: process.env.DB_USER || 'authme',
-    password: process.env.DB_PASS,
-    database: process.env.DB_NAME || 'authme'
-};
-
-const pool = mysql.createPool(dbConfig);
+// PostgreSQL connection shared by backend modules.
+const pool = createPool();
 const PLUGIN_SHARED_KEY = process.env.PLUGIN_SHARED_KEY || '';
 const ADMIN_SHARED_KEY = process.env.ADMIN_SHARED_KEY || process.env['admin-shared-key'] || '';
 const DISCORD_BOT_SHARED_KEY = process.env.DISCORD_BOT_SHARED_KEY || '';
@@ -61,7 +50,7 @@ async function ensureSyncSchema() {
         rank_name VARCHAR(64) NOT NULL,
         points BIGINT UNSIGNED NOT NULL DEFAULT 0,
         balance DECIMAL(20,2) NOT NULL DEFAULT 0,
-        synced_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        synced_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_nightmare_sync_username (username)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_game_commands (
@@ -98,7 +87,7 @@ async function ensureDiscordSchema() {
         discord_user_id VARCHAR(20) NOT NULL UNIQUE,
         discord_username VARCHAR(64) NOT NULL,
         discord_global_name VARCHAR(64) NULL,
-        linked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        linked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await pool.query(`CREATE TABLE IF NOT EXISTS nightmare_discord_link_states (
         nonce CHAR(64) PRIMARY KEY,
@@ -355,12 +344,14 @@ function requireWebsiteOwner(req, res, next) {
 async function executeMcCommand(command) {
     let rcon;
     try {
-        if (!process.env.RCON_HOST || !process.env.RCON_PORT || !process.env.RCON_PASSWORD) {
+        const rconPort = Number(process.env.RCON_PORT || 25575);
+        if (!process.env.RCON_HOST || !process.env.RCON_PASSWORD ||
+            !Number.isInteger(rconPort) || rconPort < 1 || rconPort > 65535) {
             throw new Error('RCON_NOT_CONFIGURED');
         }
         rcon = await Rcon.connect({
             host: process.env.RCON_HOST,
-            port: parseInt(process.env.RCON_PORT, 10),
+            port: rconPort,
             password: process.env.RCON_PASSWORD,
         });
         const response = await rcon.send(command);
@@ -399,8 +390,8 @@ app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
         await pool.execute(`INSERT INTO nightmare_player_sync
             (minecraft_uuid, username, rank_name, points, balance)
             VALUES (?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE username=VALUES(username), rank_name=VALUES(rank_name),
-            points=VALUES(points), balance=VALUES(balance), synced_at=CURRENT_TIMESTAMP`,
+            ON CONFLICT (minecraft_uuid) DO UPDATE SET username=EXCLUDED.username, rank_name=EXCLUDED.rank_name,
+            points=EXCLUDED.points, balance=EXCLUDED.balance, synced_at=CURRENT_TIMESTAMP`,
             [String(uuid).toLowerCase(), username, rank, String(points), String(balance)]);
         return res.json({ status: 'success', synced: true });
     } catch (err) {
@@ -676,7 +667,7 @@ app.post('/internal/commands/:id/complete', requirePluginKey, async (req, res) =
                 if (!refunds.length) {
                     const debit = debits[0];
                     await conn.execute(
-                        'INSERT INTO nightmare_wallet_accounts (username,balance_vnd,total_deposited_vnd) VALUES (?, ?, 0) ON DUPLICATE KEY UPDATE balance_vnd=balance_vnd+VALUES(balance_vnd)',
+                        'INSERT INTO nightmare_wallet_accounts (username,balance_vnd,total_deposited_vnd) VALUES (?, ?, 0) ON CONFLICT (username) DO UPDATE SET balance_vnd=nightmare_wallet_accounts.balance_vnd+EXCLUDED.balance_vnd',
                         [debit.username, Number(debit.amount_vnd)]
                     );
                     await conn.execute(
@@ -783,7 +774,7 @@ app.get('/api/discord/callback', async (req, res) => {
         if (existing.some(row => String(row.minecraft_username).toLowerCase() !== username.toLowerCase() || String(row.discord_user_id) !== String(discordUser.id))) return fail('already_linked');
         oauthStage = 'save_link';
         await pool.execute(`INSERT INTO nightmare_discord_links (minecraft_username, discord_user_id, discord_username, discord_global_name)
-            VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE discord_username=VALUES(discord_username), discord_global_name=VALUES(discord_global_name), linked_at=CURRENT_TIMESTAMP`,
+            VALUES (?, ?, ?, ?) ON CONFLICT (minecraft_username) DO UPDATE SET discord_username=EXCLUDED.discord_username, discord_global_name=EXCLUDED.discord_global_name, linked_at=CURRENT_TIMESTAMP`,
             [username, discordUser.id, discordUser.username.slice(0, 64), typeof discordUser.global_name === 'string' ? discordUser.global_name.slice(0, 64) : null]);
         return fail('success');
     } catch (err) {

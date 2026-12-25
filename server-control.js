@@ -96,7 +96,7 @@ function registerServerControl(app, authenticateToken, requireWebsiteOwner, exec
   const guard=[authenticateToken,requireWebsiteOwner];
   app.get('/api/admin/server/status',...guard,(req,res)=>{
     const c=config(),missing=fileConfigMissing();
-    res.json({status:'success',consoleConfigured:Boolean(process.env.RCON_HOST&&process.env.RCON_PORT&&process.env.RCON_PASSWORD),fileConfigured:configured(),protocol:c.protocol,fileConfigMissing:missing,note:missing.length?'Thiếu cấu hình truy cập máy chủ tệp trong Environment của backend.':'Đã có đủ cấu hình; cần kiểm tra kết nối thực tế.'});
+    res.json({status:'success',consoleConfigured:Boolean(process.env.RCON_HOST&&process.env.RCON_PASSWORD),consolePort:Number(process.env.RCON_PORT||25575),fileConfigured:configured(),protocol:c.protocol,fileConfigMissing:missing,note:missing.length?'Thiếu cấu hình truy cập máy chủ tệp trong Environment của backend.':'Đã có đủ cấu hình; cần kiểm tra kết nối thực tế.'});
   });
   app.get('/api/admin/server/connection-test',...guard,async(req,res)=>{
     try {
