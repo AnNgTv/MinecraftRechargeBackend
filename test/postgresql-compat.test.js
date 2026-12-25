@@ -99,3 +99,11 @@ test('converts MySQL IF expressions used by delivery status updates', () => {
     "UPDATE orders SET paid=CASE WHEN $1 IN ('done','sent') THEN 'yes' ELSE paid END, delivered=CASE WHEN $2='sent' OR $3='done' THEN CURRENT_TIMESTAMP ELSE delivered END WHERE id=$4"
   );
 });
+
+
+test('converts nested MySQL IF expressions without changing quoted text', () => {
+  assert.equal(
+    translate("SELECT IF(status='sent',IF(ready=1,'done','waiting'),'pending') AS state FROM orders WHERE id=?"),
+    "SELECT CASE WHEN status='sent' THEN CASE WHEN ready=1 THEN 'done' ELSE 'waiting' END ELSE 'pending' END AS state FROM orders WHERE id=$1"
+  );
+});
