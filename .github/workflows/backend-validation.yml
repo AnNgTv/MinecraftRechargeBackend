@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [master]
   push:
-    branches: [feature/napthex-sepay-bridge]
+    branches: [feature/postgresql-migration]
 
 permissions:
   contents: read
@@ -32,8 +32,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check JavaScript syntax
         run: |
           for file in *.js; do node --check "$file"; done
