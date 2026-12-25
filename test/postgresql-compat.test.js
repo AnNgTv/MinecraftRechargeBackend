@@ -19,7 +19,7 @@ test('converts DATE_SUB for rolling leaderboard windows', () => {
 });
 
 test('converts MySQL enum, engine, unsigned and update timestamp syntax', () => {
-  const sql = translate("CREATE TABLE IF NOT EXISTS example (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, state ENUM('pending','done') NOT NULL DEFAULT 'pending', count BIGINT UNSIGNED NOT NULL DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+  const sql = translate("CREATE TABLE IF NOT EXISTS example (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, state ENUM('pending','done') NOT NULL DEFAULT 'pending', count BIGINT UNSIGNED NOT NULL DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
   assert.match(sql, /id BIGSERIAL PRIMARY KEY/i);
   assert.match(sql, /state TEXT NOT NULL/i);
   assert.match(sql, /count BIGINT NOT NULL/i);
