@@ -40,7 +40,7 @@ function translate(sql) {
        .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
        .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
        .replace(/\bINT\s+UNSIGNED\b/gi, 'INTEGER')
-       .replace(/\bTINYINT\s*\(\s*1\s*\)/gi, 'BOOLEAN')
+       .replace(/\bTINYINT\s*\(\s*1\s*\)/gi, 'SMALLINT')
        .replace(/\bDATETIME\b/gi, 'TIMESTAMP')
        .replace(/\bMEDIUMTEXT\b|\bLONGTEXT\b/gi, 'TEXT')
        .replace(/\bAUTO_INCREMENT\b/gi, '')
