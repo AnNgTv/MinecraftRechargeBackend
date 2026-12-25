@@ -58,11 +58,13 @@ function translateModify(sql) {
   const notNull = /\bNOT\s+NULL\b/i.test(definition);
   const nullable = /\bNULL\b/i.test(definition) && !notNull;
   let type = definition.replace(/\bNOT\s+NULL\b|\bNULL\b|\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?)/ig, '').trim();
-  type = type.replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/i, 'TEXT')
-    .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
-    .replace(/\bUNSIGNED\b/gi, '')
-    .replace(/\bDATETIME\b/i, 'TIMESTAMP')
-    .replace(/\bUNSIGNED\b/ig, '');
+  type = type.replace(/\\bENUM\\s*\\((?:'[^']*'\\s*,?\\s*)+\\)/i, 'TEXT')
+    .replace(/\\bBIGINT\\s+UNSIGNED\\b/gi, 'NUMERIC(20,0)')
+    .replace(/\\bINT\\s+UNSIGNED\\b/gi, 'BIGINT')
+    .replace(/\\bSMALLINT\\s+UNSIGNED\\b/gi, 'INTEGER')
+    .replace(/\\bTINYINT(?:\\s*\\(\\s*\\d+\\s*\\))?/gi, 'SMALLINT')
+    .replace(/\\bDATETIME\\b/i, 'TIMESTAMP')
+    .replace(/\\bUNSIGNED\\b/ig, '');
   if (!type) throw new Error('Unsupported MySQL MODIFY definition: ' + sql);
   const clauses = ['ALTER COLUMN "' + column + '" TYPE ' + type];
   if (defaultMatch) clauses.push('ALTER COLUMN "' + column + '" SET DEFAULT ' + defaultMatch[1].replace(/\(\)/g, ''));
@@ -106,6 +108,38 @@ function replacePlaceholders(sql) {
   return out;
 }
 
+function convertIfExpressions(sql) {
+  let out = '', i = 0, quote = null;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (quote) {
+      out += ch;
+      if (ch === quote && sql[i - 1] !== '\\\\') quote = null;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; out += ch; i++; continue; }
+    const match = sql.slice(i).match(/^IF\\s*\\(/i);
+    if (!match) { out += ch; i++; continue; }
+    const open = i + match[0].length - 1;
+    let depth = 1, j = open + 1, innerQuote = null;
+    for (; j < sql.length && depth > 0; j++) {
+      const c = sql[j];
+      if (innerQuote) {
+        if (c === innerQuote && sql[j - 1] !== '\\\\') innerQuote = null;
+      } else if (c === "'" || c === '"') innerQuote = c;
+      else if (c === '(') depth++;
+      else if (c === ')') depth--;
+    }
+    if (depth !== 0) { out += ch; i++; continue; }
+    const args = splitTopLevel(sql.slice(open + 1, j - 1)).map(convertIfExpressions);
+    if (args.length !== 3) { out += sql.slice(i, j); i = j; continue; }
+    out += 'CASE WHEN ' + args[0] + ' THEN ' + args[1] + ' ELSE ' + args[2] + ' END';
+    i = j;
+  }
+  return out;
+}
+
 function translate(sql) {
   const original = String(sql).trim().replace(/;+\s*$/, '');
   const modify = translateModify(original);
@@ -138,90 +172,4 @@ function translate(sql) {
   q = q.replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, 'INSERT INTO');
   q = q.replace(/\bMODIFY\s+([A-Za-z_][\w]*)\s+TEXT\b/gi, 'ALTER COLUMN $1 TYPE TEXT');
   q = q.replace(/\bADD\s+UNIQUE\s+KEY\s+"?([A-Za-z_][\w]*)"?\s*\(([^)]+)\)/gi, 'ADD CONSTRAINT $1 UNIQUE ($2)');
-  // MySQL IF(condition, true_value, false_value) -> PostgreSQL CASE.
-  // Current application queries use simple, comma-free conditions and branches.
-  q = q.replace(/\bIF\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,\s*([^()]+?)\s*\)/gi,
-    (_, condition, whenTrue, whenFalse) => `CASE WHEN ${condition.trim()} THEN ${whenTrue.trim()} ELSE ${whenFalse.trim()} END`);
-  q = q.replace(/\bIFNULL\s*\(/gi, 'COALESCE(');
-  q = q.replace(/\bNOW\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
-  q = replacePlaceholders(q);
-  if (/\bINSERT\s+INTO\b/i.test(q) && /\bIGNORE\b/i.test(original)) q += ' ON CONFLICT DO NOTHING';
-  return q;
-}
-
-function rewriteIntrospection(sql) {
-  let m = String(sql).match(/SHOW\s+COLUMNS\s+FROM\s+"?([\w]+)"?\s+LIKE\s+'([^']+)'/i);
-  if (m) return {
-    sql: 'SELECT column_name AS "Field" FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2',
-    params: [m[1], m[2]]
-  };
-  m = String(sql).match(/SHOW\s+INDEX\s+FROM\s+"?([\w]+)"?\s+WHERE\s+Key_name\s*=\s*'([^']+)'/i);
-  if (m) return {
-    sql: 'SELECT indexname AS "Key_name" FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1 AND indexname = $2',
-    params: [m[1], m[2]]
-  };
-  return null;
-}
-
-function normalizeResult(result, originalSql) {
-  return {
-    affectedRows: result.rowCount || 0,
-    insertId: result.rows?.[0]?.id ?? 0,
-    rowCount: result.rowCount || 0,
-    command: result.command || String(originalSql).trim().split(/\s+/, 1)[0].toUpperCase()
-  };
-}
-
-function createPool() {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString && !process.env.PGHOST) throw new Error('DATABASE_URL or PGHOST is required for PostgreSQL.');
-  const ssl = process.env.PGSSLMODE === 'require' || process.env.PGSSL === 'true'
-    ? { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED !== 'false' } : undefined;
-  const pgPool = new Pool({
-    ...(connectionString ? { connectionString } : {
-      host: process.env.PGHOST, port: Number(process.env.PGPORT || 5432),
-      user: process.env.PGUSER, password: process.env.PGPASSWORD, database: process.env.PGDATABASE
-    }),
-    ssl, max: Number(process.env.PGPOOL_MAX || 10),
-    idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000
-  });
-  async function run(client, sql, params = []) {
-    const introspection = rewriteIntrospection(sql);
-    const statements = introspection ? [introspection.sql] : (
-      /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(String(sql).trim())
-        ? convertCreateTable(translate(sql), sql) : [translate(sql)]
-    );
-    let result;
-    for (const statement of statements) {
-      try { result = await client.query(statement, introspection ? introspection.params : params); }
-      catch (err) {
-        if (err.code === '42701') err.code = 'ER_DUP_FIELDNAME';
-        if (err.code === '42P07') err.code = 'ER_TABLE_EXISTS_ERROR';
-        throw err;
-      }
-    }
-    const isSelect = /^\s*(SELECT|WITH|SHOW)\b/i.test(String(sql));
-    return isSelect ? [result.rows, result.fields] : [normalizeResult(result, sql), result.fields];
-  }
-  const facade = {
-    query: (sql, params) => run(pgPool, sql, params),
-    execute: (sql, params) => run(pgPool, sql, params),
-    async getConnection() {
-      const client = await pgPool.connect();
-      return {
-        query: (sql, params) => run(client, sql, params),
-        execute: (sql, params) => run(client, sql, params),
-        beginTransaction: () => client.query('BEGIN'),
-        commit: () => client.query('COMMIT'),
-        rollback: () => client.query('ROLLBACK'),
-        release: () => client.release()
-      };
-    },
-    end: () => pgPool.end(),
-    on: (...args) => pgPool.on(...args)
-  };
-  pgPool.on('error', err => console.error('[PostgreSQL] Idle client error:', err.message));
-  return facade;
-}
-
-module.exports = { createPool, translate, rewriteIntrospection, convertCreateTable, replacePlaceholders };
+  // MySQL IF(condition, true_value, false_value) -> PostgreSQL CASE.\n  q = convertIfExpressions(q);\n
