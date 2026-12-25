@@ -50,6 +50,8 @@ function translate(sql) {
        .replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/gi, 'TEXT');
   q = q.replace(/DATE_ADD\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s+(\d+)\s+(MINUTE|MINUTES|HOUR|HOURS|DAY|DAYS|SECOND|SECONDS)\s*\)/gi,
     (_, n, unit) => "(CURRENT_TIMESTAMP + INTERVAL '" + n + ' ' + unit.toLowerCase() + "')");
+  q = q.replace(/DATE_SUB\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s+(\d+)\s+(MINUTE|MINUTES|HOUR|HOURS|DAY|DAYS|SECOND|SECONDS)\s*\)/gi,
+    (_, n, unit) => "(CURRENT_TIMESTAMP - INTERVAL '" + n + ' ' + unit.toLowerCase() + "')");
   q = q.replace(/SUM\s*\(\s*([A-Za-z_][\w.]*)\s*=\s*'([^']*)'\s*\)/gi,
     (_, col, value) => "SUM((" + col + " = '" + value + "')::int)");
   const ignoreInsert = /\bINSERT\s+IGNORE\s+INTO\b/i.test(q);
