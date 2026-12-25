@@ -118,6 +118,7 @@ function translate(sql) {
     .replace(/\bSMALLINT\s+UNSIGNED\b/gi, 'SMALLINT')
     .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
     .replace(/\bUNSIGNED\b/gi, '')
+    .replace(/(\bSMALLINT)\s+\)/gi, '$1)')
     .replace(/\bDATETIME\b/gi, 'TIMESTAMP')
     .replace(/\bMEDIUMTEXT\b|\bLONGTEXT\b/gi, 'TEXT')
     .replace(/\bAUTO_INCREMENT\b/gi, '')
