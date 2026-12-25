@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci --ignore-scripts --no-fund
+      - run: npm install --ignore-scripts --no-fund --no-audit
       - name: Report vulnerable dependency paths
         shell: bash
         run: |
