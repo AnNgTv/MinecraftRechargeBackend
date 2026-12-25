@@ -41,7 +41,7 @@ jobs:
           cache: npm
       - name: Regenerate and commit npm lockfile
         run: |
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm update semver --package-lock-only --ignore-scripts --no-audit --no-fund
           if ! git diff --quiet -- package-lock.json; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
