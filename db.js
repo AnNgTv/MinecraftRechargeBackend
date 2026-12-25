@@ -37,11 +37,11 @@ function convertCreateTable(sql) {
 
 function translate(sql) {
   let q = String(sql).trim().replace(/;+\s*$/, '').replace(/`/g, '"');
-  q = q.replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
+  q = q.replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
+       .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
+       .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
        .replace(/\bINT\s+UNSIGNED\b/gi, 'INTEGER')
        .replace(/\bTINYINT\s*\(\s*1\s*\)/gi, 'BOOLEAN')
-       .replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
-       .replace(/\bINT(?:EGER)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
        .replace(/\bAUTO_INCREMENT\b/gi, '')
        .replace(/\bENGINE\s*=\s*\w+/gi, '')
        .replace(/\bDEFAULT\s+CHARSET\s*=\s*\w+/gi, '')
@@ -120,7 +120,7 @@ function createPool() {
   pgPool.on('error', err => console.error('[PostgreSQL] Idle client error:', err.message));
   return facade;
 }
-module.exports = { createPool, translate, rewriteIntrospection };
+module.exports = { createPool, translate, rewriteIntrospection, convertCreateTable };
  + (++translate.paramIndex));
   if (ignoreInsert && !/\bON\s+CONFLICT\b/i.test(q)) q += ' ON CONFLICT DO NOTHING';
   return q;
