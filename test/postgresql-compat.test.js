@@ -1,0 +1,44 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { translate, rewriteIntrospection, convertCreateTable } = require('../db');
+
+test('converts MySQL placeholders and common date expressions', () => {
+  assert.equal(
+    translate('SELECT * FROM orders WHERE id=? AND expires_at > DATE_ADD(NOW(), INTERVAL 30 MINUTE)'),
+    "SELECT * FROM orders WHERE id=$1 AND expires_at > (CURRENT_TIMESTAMP + INTERVAL '30 minute')"
+  );
+});
+
+test('converts MySQL enum, engine, unsigned and update timestamp syntax', () => {
+  const sql = translate("CREATE TABLE IF NOT EXISTS example (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, state ENUM('pending','done') NOT NULL DEFAULT 'pending', count BIGINT UNSIGNED NOT NULL DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+  assert.match(sql, /id BIGSERIAL PRIMARY KEY/i);
+  assert.match(sql, /state TEXT NOT NULL/i);
+  assert.match(sql, /count BIGINT NOT NULL/i);
+  assert.doesNotMatch(sql, /ENGINE=|CHARSET|ON UPDATE|AUTO_INCREMENT|UNSIGNED/i);
+});
+
+test('moves inline indexes out of CREATE TABLE for PostgreSQL', () => {
+  const statements = convertCreateTable('CREATE TABLE IF NOT EXISTS sample (id BIGINT PRIMARY KEY, username VARCHAR(16) NOT NULL, INDEX idx_sample_username (username))');
+  assert.equal(statements.length, 2);
+  assert.match(statements[0], /CREATE TABLE IF NOT EXISTS sample/);
+  assert.match(statements[1], /CREATE INDEX IF NOT EXISTS "idx_sample_username" ON "sample" \(username\)/);
+});
+
+test('converts INSERT IGNORE and ON DUPLICATE KEY UPDATE', () => {
+  assert.equal(
+    translate('INSERT IGNORE INTO links(username) VALUES(?)'),
+    'INSERT INTO links(username) VALUES($1) ON CONFLICT DO NOTHING'
+  );
+  assert.equal(
+    translate('INSERT INTO links(username) VALUES(?) ON DUPLICATE KEY UPDATE username=VALUES(username)'),
+    'INSERT INTO links(username) VALUES($1) ON CONFLICT DO UPDATE SET username=EXCLUDED.username'
+  );
+});
+
+test('converts MySQL conditional SUM and schema introspection', () => {
+  assert.equal(translate("SELECT SUM(status='pending') AS pending FROM orders"), "SELECT SUM((status = 'pending')::int) AS pending FROM orders");
+  assert.match(rewriteIntrospection("SHOW COLUMNS FROM nightmare_delivery_orders LIKE 'plugin_reference'").sql, /information_schema\.columns/);
+  assert.match(rewriteIntrospection("SHOW INDEX FROM nightmare_delivery_orders WHERE Key_name='uq_delivery_plugin_reference'").sql, /pg_indexes/);
+});
