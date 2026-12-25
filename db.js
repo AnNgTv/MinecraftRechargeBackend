@@ -7,7 +7,10 @@ function splitTopLevel(input) {
   let start = 0, depth = 0, quote = null;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
-    if (quote) { if (ch === quote && input[i - 1] !== '\\') quote = null; continue; }
+    if (quote) {
+      if (ch === quote && input[i - 1] !== '\\') quote = null;
+      continue;
+    }
     if (ch === "'" || ch === '"') quote = ch;
     else if (ch === '(') depth++;
     else if (ch === ')') depth--;
@@ -29,62 +32,129 @@ function convertCreateTable(sql) {
   }
   const table = head.match(/TABLE\s+IF\s+NOT\s+EXISTS\s+([\w"]+)/i)?.[1]?.replace(/"/g, '');
   const statements = [head + '(' + kept.join(', ') + ')' + tail];
-  if (table) for (const ix of indexes) statements.push('CREATE ' + (ix.unique ? 'UNIQUE ' : '') + 'INDEX IF NOT EXISTS "' + ix.name + '" ON "' + table + '" (' + ix.columns + ')');
+  if (table) for (const ix of indexes) {
+    statements.push('CREATE ' + (ix.unique ? 'UNIQUE ' : '') + 'INDEX IF NOT EXISTS "' + ix.name + '" ON "' + table + '" (' + ix.columns + ')');
+  }
   return statements;
 }
 
+// Convert MySQL's ALTER TABLE ... MODIFY COLUMN without silently skipping it.
+function translateModify(sql) {
+  const m = sql.match(/^ALTER\s+TABLE\s+([`"\w.]+)\s+MODIFY\s+(?:COLUMN\s+)?([`"\w]+)\s+([\s\S]+)$/i);
+  if (!m) return null;
+  const table = m[1].replace(/[`"]/g, '');
+  const column = m[2].replace(/[`"]/g, '');
+  let definition = m[3].trim().replace(/;\s*$/, '');
+  const defaultMatch = definition.match(/\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?|NULL)\b?/i);
+  const notNull = /\bNOT\s+NULL\b/i.test(definition);
+  const nullable = /\bNULL\b/i.test(definition) && !notNull;
+  let type = definition.replace(/\bNOT\s+NULL\b|\bNULL\b|\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?)/ig, '').trim();
+  type = type.replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/i, 'TEXT')
+    .replace(/\bTINYINT\s*\(\s*1\s*\)/i, 'SMALLINT')
+    .replace(/\bDATETIME\b/i, 'TIMESTAMP')
+    .replace(/\bUNSIGNED\b/ig, '');
+  if (!type) throw new Error('Unsupported MySQL MODIFY definition: ' + sql);
+  const clauses = ['ALTER COLUMN "' + column + '" TYPE ' + type];
+  if (defaultMatch) clauses.push('ALTER COLUMN "' + column + '" SET DEFAULT ' + defaultMatch[1].replace(/\(\)/g, ''));
+  if (notNull) clauses.push('ALTER COLUMN "' + column + '" SET NOT NULL');
+  else if (nullable) clauses.push('ALTER COLUMN "' + column + '" DROP NOT NULL');
+  if (!defaultMatch && /\bDEFAULT\b/i.test(definition)) throw new Error('Unsupported DEFAULT expression in: ' + sql);
+  return 'ALTER TABLE "' + table + '" ' + clauses.join(', ');
+}
+
+// Replace positional placeholders only in SQL code, never inside literals/comments/quoted identifiers.
+function replacePlaceholders(sql) {
+  let out = '', index = 0, state = 'code';
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i], next = sql[i + 1];
+    if (state === 'single') {
+      out += ch;
+      if (ch === "'" && next === "'") { out += next; i++; }
+      else if (ch === "'" && sql[i - 1] !== '\\') state = 'code';
+      continue;
+    }
+    if (state === 'double' || state === 'backtick') {
+      out += ch;
+      const end = state === 'double' ? '"' : '`';
+      if (ch === end) {
+        if (next === end) { out += next; i++; }
+        else state = 'code';
+      }
+      continue;
+    }
+    if (state === 'line') { out += ch; if (ch === '\n') state = 'code'; continue; }
+    if (state === 'block') { out += ch; if (ch === '*' && next === '/') { out += next; i++; state = 'code'; } continue; }
+    if (ch === "'") { state = 'single'; out += ch; }
+    else if (ch === '"') { state = 'double'; out += ch; }
+    else if (ch === '`') { state = 'backtick'; out += ch; }
+    else if (ch === '-' && next === '-') { state = 'line'; out += ch + next; i++; }
+    else if (ch === '/' && next === '*') { state = 'block'; out += ch + next; i++; }
+    else if (ch === '#' ) { state = 'line'; out += ch; }
+    else if (ch === '?') out += '$' + (++index);
+    else out += ch;
+  }
+  return out;
+}
+
 function translate(sql) {
-  if (/^ALTER\s+TABLE\s+[\w\"]+\s+MODIFY\s+/i.test(String(sql).trim())) return 'SELECT 1';
-  let q = String(sql).trim().replace(/;+\s*$/, '');
-  q = q.replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
-       .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
-       .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
-       .replace(/\bINT\s+UNSIGNED\b/gi, 'INTEGER')
-       .replace(/\bTINYINT\s*\(\s*1\s*\)/gi, 'SMALLINT')
-       .replace(/\bDATETIME\b/gi, 'TIMESTAMP')
-       .replace(/\bMEDIUMTEXT\b|\bLONGTEXT\b/gi, 'TEXT')
-       .replace(/\bAUTO_INCREMENT\b/gi, '')
-       .replace(/\bENGINE\s*=\s*\w+/gi, '')
-       .replace(/\bDEFAULT\s+CHARSET\s*=\s*\w+/gi, '')
-       .replace(/\bON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\))?/gi, '')
-       .replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/gi, 'TEXT');
+  const original = String(sql).trim().replace(/;+\s*$/, '');
+  const modify = translateModify(original);
+  if (modify) return modify;
+  if (/\bON\s+UPDATE\s+CURRENT_TIMESTAMP\b/i.test(original)) {
+    throw new Error('ON UPDATE CURRENT_TIMESTAMP must be implemented explicitly in the write query for PostgreSQL: ' + original.slice(0, 120));
+  }
+  let q = original
+    .replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
+    .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
+    .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
+    .replace(/\bINT\s+UNSIGNED\b/gi, 'INTEGER')
+    .replace(/\bTINYINT\s*\(\s*1\s*\)/gi, 'SMALLINT')
+    .replace(/\bDATETIME\b/gi, 'TIMESTAMP')
+    .replace(/\bMEDIUMTEXT\b|\bLONGTEXT\b/gi, 'TEXT')
+    .replace(/\bAUTO_INCREMENT\b/gi, '')
+    .replace(/\bENGINE\s*=\s*\w+/gi, '')
+    .replace(/\bDEFAULT\s+CHARSET\s*=\s*\w+/gi, '')
+    .replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/gi, 'TEXT');
   q = q.replace(/DATE_ADD\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s+(\d+)\s+(MINUTE|MINUTES|HOUR|HOURS|DAY|DAYS|SECOND|SECONDS)\s*\)/gi,
     (_, n, unit) => "(CURRENT_TIMESTAMP + INTERVAL '" + n + ' ' + unit.toLowerCase() + "')");
   q = q.replace(/DATE_SUB\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s+(\d+)\s+(MINUTE|MINUTES|HOUR|HOURS|DAY|DAYS|SECOND|SECONDS)\s*\)/gi,
     (_, n, unit) => "(CURRENT_TIMESTAMP - INTERVAL '" + n + ' ' + unit.toLowerCase() + "')");
   q = q.replace(/SUM\s*\(\s*([A-Za-z_][\w.]*)\s*=\s*'([^']*)'\s*\)/gi,
     (_, col, value) => "SUM((" + col + " = '" + value + "')::int)");
-  const ignoreInsert = /\bINSERT\s+IGNORE\s+INTO\b/i.test(q);
-  const hasDuplicateUpdate = /ON\s+DUPLICATE\s+KEY\s+UPDATE\s+/i.test(q);
-  const insertColumns = q.match(/\bINSERT\s+INTO\s+[\w.]+\s*\(\s*"?([A-Za-z_][\w]*)/i);
-  const conflictColumn = insertColumns?.[1];
-  q = q.replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, 'INSERT INTO');
-  if (hasDuplicateUpdate) {
-    if (!conflictColumn) throw new Error('Cannot infer PostgreSQL conflict key for MySQL ON DUPLICATE KEY UPDATE.');
-    q = q.replace(/ON\s+DUPLICATE\s+KEY\s+UPDATE\s+/i, 'ON CONFLICT ("' + conflictColumn + '") DO UPDATE SET ');
+  if (/\bON\s+DUPLICATE\s+KEY\s+UPDATE\b/i.test(q)) {
+    throw new Error('Ambiguous ON DUPLICATE KEY UPDATE. Use an explicit PostgreSQL ON CONFLICT (key) clause in the query.');
   }
-  q = q.replace(/\bVALUES\s*\(\s*([A-Za-z_][\w]*)\s*\)/gi, 'EXCLUDED.$1');
+  q = q.replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, 'INSERT INTO');
   q = q.replace(/\bMODIFY\s+([A-Za-z_][\w]*)\s+TEXT\b/gi, 'ALTER COLUMN $1 TYPE TEXT');
   q = q.replace(/\bADD\s+UNIQUE\s+KEY\s+"?([A-Za-z_][\w]*)"?\s*\(([^)]+)\)/gi, 'ADD CONSTRAINT $1 UNIQUE ($2)');
   q = q.replace(/\bIFNULL\s*\(/gi, 'COALESCE(');
   q = q.replace(/\bNOW\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
-  translate.paramIndex = 0;
-  q = q.replace(/\?/g, () => '$' + (++translate.paramIndex));
-  if (ignoreInsert && !/\bON\s+CONFLICT\b/i.test(q)) q += ' ON CONFLICT DO NOTHING';
+  q = replacePlaceholders(q);
+  if (/\bINSERT\s+INTO\b/i.test(q) && /\bIGNORE\b/i.test(original)) q += ' ON CONFLICT DO NOTHING';
   return q;
 }
-translate.paramIndex = 0;
 
 function rewriteIntrospection(sql) {
-  const columns = sql.match(/SHOW\s+COLUMNS\s+FROM\s+"?(\w+)"?\s+LIKE\s+'([^']+)'/i);
-  if (columns) return { sql: "SELECT column_name AS \"Field\" FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = '" + columns[1] + "' AND column_name = '" + columns[2] + "'", params: [] };
-  const indexes = sql.match(/SHOW\s+INDEX\s+FROM\s+"?(\w+)"?\s+WHERE\s+Key_name\s*=\s*'([^']+)'/i);
-  if (indexes) return { sql: "SELECT indexname AS \"Key_name\" FROM pg_indexes WHERE schemaname = current_schema() AND tablename = '" + indexes[1] + "' AND indexname = '" + indexes[2] + "'", params: [] };
+  let m = String(sql).match(/SHOW\s+COLUMNS\s+FROM\s+"?([\w]+)"?\s+LIKE\s+'([^']+)'/i);
+  if (m) return {
+    sql: 'SELECT column_name AS "Field" FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2',
+    params: [m[1], m[2]]
+  };
+  m = String(sql).match(/SHOW\s+INDEX\s+FROM\s+"?([\w]+)"?\s+WHERE\s+Key_name\s*=\s*'([^']+)'/i);
+  if (m) return {
+    sql: 'SELECT indexname AS "Key_name" FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1 AND indexname = $2',
+    params: [m[1], m[2]]
+  };
   return null;
 }
 
 function normalizeResult(result, originalSql) {
-  return { affectedRows: result.rowCount || 0, insertId: result.rows?.[0]?.id ?? 0, rowCount: result.rowCount || 0, command: result.command || String(originalSql).trim().split(/\s+/, 1)[0].toUpperCase() };
+  return {
+    affectedRows: result.rowCount || 0,
+    insertId: result.rows?.[0]?.id ?? 0,
+    rowCount: result.rowCount || 0,
+    command: result.command || String(originalSql).trim().split(/\s+/, 1)[0].toUpperCase()
+  };
 }
 
 function createPool() {
@@ -93,20 +163,22 @@ function createPool() {
   const ssl = process.env.PGSSLMODE === 'require' || process.env.PGSSL === 'true'
     ? { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED !== 'false' } : undefined;
   const pgPool = new Pool({
-    ...(connectionString ? { connectionString } : { host: process.env.PGHOST, port: Number(process.env.PGPORT || 5432), user: process.env.PGUSER, password: process.env.PGPASSWORD, database: process.env.PGDATABASE }),
-    ssl, max: Number(process.env.PGPOOL_MAX || 10), idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000
+    ...(connectionString ? { connectionString } : {
+      host: process.env.PGHOST, port: Number(process.env.PGPORT || 5432),
+      user: process.env.PGUSER, password: process.env.PGPASSWORD, database: process.env.PGDATABASE
+    }),
+    ssl, max: Number(process.env.PGPOOL_MAX || 10),
+    idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000
   });
   async function run(client, sql, params = []) {
     const introspection = rewriteIntrospection(sql);
-    let statements;
-    if (introspection) statements = [introspection.sql];
-    else {
-      const translated = translate(sql);
-      statements = /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(translated) ? convertCreateTable(translated) : [translated];
-    }
+    const statements = introspection ? [introspection.sql] : (
+      /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(String(sql).trim())
+        ? convertCreateTable(translate(sql)) : [translate(sql)]
+    );
     let result;
     for (const statement of statements) {
-      try { result = await client.query(statement, introspection ? [] : params); }
+      try { result = await client.query(statement, introspection ? introspection.params : params); }
       catch (err) {
         if (err.code === '42701') err.code = 'ER_DUP_FIELDNAME';
         if (err.code === '42P07') err.code = 'ER_TABLE_EXISTS_ERROR';
@@ -121,8 +193,14 @@ function createPool() {
     execute: (sql, params) => run(pgPool, sql, params),
     async getConnection() {
       const client = await pgPool.connect();
-      return { query: (sql, params) => run(client, sql, params), execute: (sql, params) => run(client, sql, params),
-        beginTransaction: () => client.query('BEGIN'), commit: () => client.query('COMMIT'), rollback: () => client.query('ROLLBACK'), release: () => client.release() };
+      return {
+        query: (sql, params) => run(client, sql, params),
+        execute: (sql, params) => run(client, sql, params),
+        beginTransaction: () => client.query('BEGIN'),
+        commit: () => client.query('COMMIT'),
+        rollback: () => client.query('ROLLBACK'),
+        release: () => client.release()
+      };
     },
     end: () => pgPool.end(),
     on: (...args) => pgPool.on(...args)
@@ -131,4 +209,4 @@ function createPool() {
   return facade;
 }
 
-module.exports = { createPool, translate, rewriteIntrospection, convertCreateTable };
+module.exports = { createPool, translate, rewriteIntrospection, convertCreateTable, replacePlaceholders };
