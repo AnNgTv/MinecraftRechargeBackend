@@ -83,3 +83,19 @@ test('creates PostgreSQL triggers for MySQL ON UPDATE timestamp columns', () => 
 test('converts every MySQL TINYINT width to PostgreSQL SMALLINT', () => {
   assert.equal(translate('CREATE TABLE IF NOT EXISTS flags (enabled TINYINT(1), count TINYINT UNSIGNED)'), 'CREATE TABLE IF NOT EXISTS flags (enabled SMALLINT, count SMALLINT)');
 });
+
+
+test('preserves MySQL unsigned integer ranges in PostgreSQL types', () => {
+  const sql = translate('CREATE TABLE IF NOT EXISTS amounts (big BIGINT UNSIGNED NOT NULL, medium INT UNSIGNED NOT NULL, small SMALLINT UNSIGNED NOT NULL, tiny TINYINT UNSIGNED NOT NULL)');
+  assert.match(sql, /big NUMERIC\\(20,0\\) NOT NULL/i);
+  assert.match(sql, /medium BIGINT NOT NULL/i);
+  assert.match(sql, /small INTEGER NOT NULL/i);
+  assert.match(sql, /tiny SMALLINT NOT NULL/i);
+});
+
+test('converts MySQL IF expressions used by delivery status updates', () => {
+  assert.equal(
+    translate("UPDATE orders SET paid=IF(? IN ('done','sent'),'yes',paid), delivered=IF(?='sent' OR ?='done',NOW(),delivered) WHERE id=?"),
+    "UPDATE orders SET paid=CASE WHEN $1 IN ('done','sent') THEN 'yes' ELSE paid END, delivered=CASE WHEN $2='sent' OR $3='done' THEN CURRENT_TIMESTAMP ELSE delivered END WHERE id=$4"
+  );
+});
