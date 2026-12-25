@@ -3,10 +3,13 @@ on:
   push:
     branches:
       - master
+      - feature/postgresql-migration
     paths:
       - '.github/workflows/dependency-audit.yml'
       - 'package.json'
       - 'package-lock.json'
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,9 +20,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: 22
           cache: npm
-      - run: npm install --ignore-scripts --no-fund --no-audit
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-fund --no-audit
       - name: Report vulnerable dependency paths
         shell: bash
         run: |
