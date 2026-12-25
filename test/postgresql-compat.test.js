@@ -87,7 +87,7 @@ test('converts every MySQL TINYINT width to PostgreSQL SMALLINT', () => {
 
 test('preserves MySQL unsigned integer ranges in PostgreSQL types', () => {
   const sql = translate('CREATE TABLE IF NOT EXISTS amounts (big BIGINT UNSIGNED NOT NULL, medium INT UNSIGNED NOT NULL, small SMALLINT UNSIGNED NOT NULL, tiny TINYINT UNSIGNED NOT NULL)');
-  assert.match(sql, /big NUMERIC\\(20,0\\) NOT NULL/i);
+  assert.match(sql, /big NUMERIC\(20,0\) NOT NULL/i);
   assert.match(sql, /medium BIGINT NOT NULL/i);
   assert.match(sql, /small INTEGER NOT NULL/i);
   assert.match(sql, /tiny SMALLINT NOT NULL/i);
