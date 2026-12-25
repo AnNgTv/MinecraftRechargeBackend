@@ -70,3 +70,16 @@ test('does not replace question marks inside SQL strings or comments', () => {
     "SELECT '?' AS literal, value FROM sample WHERE id=$1 -- ? is a comment"
   );
 });
+
+test('creates PostgreSQL triggers for MySQL ON UPDATE timestamp columns', () => {
+  const original = "CREATE TABLE IF NOT EXISTS sample (id BIGINT PRIMARY KEY, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)";
+  const statements = convertCreateTable(translate(original), original);
+  assert.equal(statements.length, 4);
+  assert.match(statements[1], /CREATE OR REPLACE FUNCTION/);
+  assert.match(statements[2], /DROP TRIGGER IF EXISTS/);
+  assert.match(statements[3], /CREATE TRIGGER .* BEFORE UPDATE/);
+});
+
+test('converts every MySQL TINYINT width to PostgreSQL SMALLINT', () => {
+  assert.equal(translate('CREATE TABLE IF NOT EXISTS flags (enabled TINYINT(1), count TINYINT UNSIGNED)'), 'CREATE TABLE IF NOT EXISTS flags (enabled SMALLINT, count SMALLINT)');
+});
