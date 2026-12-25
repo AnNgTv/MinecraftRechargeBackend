@@ -23,9 +23,12 @@ jobs:
       - name: Check backend JavaScript syntax
         run: |
           node --check index.js
+          node --check db.js
           node --check admin.js
           node --check payments.js
           node --check news.js
           node --check discord-bot.js
           node --check simulate-recharge.js
           node --check start-system.js
+          for file in test/*.js; do node --check "$file"; done
+          npm test
