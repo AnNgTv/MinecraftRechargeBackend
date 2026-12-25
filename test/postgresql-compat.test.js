@@ -33,7 +33,7 @@ test('converts INSERT IGNORE and ON DUPLICATE KEY UPDATE', () => {
   );
   assert.equal(
     translate('INSERT INTO links(username) VALUES(?) ON DUPLICATE KEY UPDATE username=VALUES(username)'),
-    'INSERT INTO links(username) VALUES($1) ON CONFLICT DO UPDATE SET username=EXCLUDED.username'
+    'INSERT INTO links(username) VALUES($1) ON CONFLICT ("username") DO UPDATE SET username=EXCLUDED.username'
   );
 });
 
