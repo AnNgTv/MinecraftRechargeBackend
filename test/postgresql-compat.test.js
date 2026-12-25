@@ -39,8 +39,8 @@ test('converts INSERT IGNORE and ON DUPLICATE KEY UPDATE', () => {
     'INSERT INTO links(username) VALUES($1) ON CONFLICT DO NOTHING'
   );
   assert.equal(
-    translate('INSERT INTO links(username) VALUES(?) ON DUPLICATE KEY UPDATE username=VALUES(username)'),
-    'INSERT INTO links(username) VALUES($1) ON CONFLICT ("username") DO UPDATE SET username=EXCLUDED.username'
+    translate('INSERT INTO links(username) VALUES(?) ON CONFLICT (username) DO UPDATE SET username=EXCLUDED.username'),
+    'INSERT INTO links(username) VALUES($1) ON CONFLICT (username) DO UPDATE SET username=EXCLUDED.username'
   );
 });
 
@@ -48,4 +48,25 @@ test('converts MySQL conditional SUM and schema introspection', () => {
   assert.equal(translate("SELECT SUM(status='pending') AS pending FROM orders"), "SELECT SUM((status = 'pending')::int) AS pending FROM orders");
   assert.match(rewriteIntrospection("SHOW COLUMNS FROM nightmare_delivery_orders LIKE 'plugin_reference'").sql, /information_schema\.columns/);
   assert.match(rewriteIntrospection("SHOW INDEX FROM nightmare_delivery_orders WHERE Key_name='uq_delivery_plugin_reference'").sql, /pg_indexes/);
+});
+
+test('does not guess MySQL upsert conflict keys', () => {
+  assert.throws(
+    () => translate('INSERT INTO links(username) VALUES(?) ON DUPLICATE KEY UPDATE username=VALUES(username)'),
+    /explicit PostgreSQL ON CONFLICT/
+  );
+});
+
+test('converts ALTER TABLE MODIFY ENUM instead of skipping it', () => {
+  const sql = translate("ALTER TABLE nightmare_card_recharges MODIFY source ENUM('live','legacy','plugin') NOT NULL DEFAULT 'live'");
+  assert.match(sql, /ALTER COLUMN "source" TYPE TEXT/);
+  assert.match(sql, /ALTER COLUMN "source" SET DEFAULT 'live'/);
+  assert.match(sql, /ALTER COLUMN "source" SET NOT NULL/);
+});
+
+test('does not replace question marks inside SQL strings or comments', () => {
+  assert.equal(
+    translate("SELECT '?' AS literal, value FROM sample WHERE id=? -- ? is a comment"),
+    "SELECT '?' AS literal, value FROM sample WHERE id=$1 -- ? is a comment"
+  );
 });
