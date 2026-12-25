@@ -35,12 +35,12 @@ function convertCreateTable(sql, originalSql = sql) {
   if (table) for (const ix of indexes) {
     statements.push('CREATE ' + (ix.unique ? 'UNIQUE ' : '') + 'INDEX IF NOT EXISTS "' + ix.name + '" ON "' + table + '" (' + ix.columns + ')');
   }
-  const updateColumns = [...String(originalSql).matchAll(/(?:^|,)\\s*([A-Za-z_][\\w]*)\\s+(?:TIMESTAMP|DATETIME)[^,]*?\\bON\\s+UPDATE\\s+CURRENT_TIMESTAMP(?:\\(\\))?/gi)].map(m => m[1]);
+  const updateColumns = [...String(originalSql).matchAll(/(?:^|,)\s*([A-Za-z_][\w]*)\s+(?:TIMESTAMP|DATETIME)[^,]*?\bON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\))?/gi)].map(m => m[1]);
   for (const column of updateColumns) {
     const safe = (table + '_' + column).replace(/[^A-Za-z0-9_]/g, '_').toLowerCase();
     const fn = 'nmtcyt_touch_' + safe;
     const trigger = 'nmtcyt_trg_' + safe;
-    statements.push('CREATE OR REPLACE FUNCTION "' + fn + '"() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN NEW."' + column + '" = CURRENT_TIMESTAMP; RETURN NEW; END; $');
+    statements.push('CREATE OR REPLACE FUNCTION "' + fn + '"() RETURNS trigger LANGUAGE plpgsql AS $nmtcyt$ BEGIN NEW."' + column + '" = CURRENT_TIMESTAMP; RETURN NEW; END; $nmtcyt$');
     statements.push('DROP TRIGGER IF EXISTS "' + trigger + '" ON "' + table + '"');
     statements.push('CREATE TRIGGER "' + trigger + '" BEFORE UPDATE ON "' + table + '" FOR EACH ROW EXECUTE FUNCTION "' + fn + '"()');
   }
@@ -59,7 +59,7 @@ function translateModify(sql) {
   const nullable = /\bNULL\b/i.test(definition) && !notNull;
   let type = definition.replace(/\bNOT\s+NULL\b|\bNULL\b|\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?)/ig, '').trim();
   type = type.replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/i, 'TEXT')
-    .replace(/\bTINYINT\s*\(\s*1\s*\)/i, 'SMALLINT')
+    .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
     .replace(/\bDATETIME\b/i, 'TIMESTAMP')
     .replace(/\bUNSIGNED\b/ig, '');
   if (!type) throw new Error('Unsupported MySQL MODIFY definition: ' + sql);
@@ -110,19 +110,20 @@ function translate(sql) {
   const modify = translateModify(original);
   if (modify) return modify;
   if (/\bON\s+UPDATE\s+CURRENT_TIMESTAMP\b/i.test(original)) {
-    throw new Error('ON UPDATE CURRENT_TIMESTAMP must be implemented explicitly in the write query for PostgreSQL: ' + original.slice(0, 120));
   }
   let q = original
     .replace(/\bBIGINT(?:\s*\(\d+\))?\s+UNSIGNED\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'BIGSERIAL PRIMARY KEY')
     .replace(/\bINT(?:EGER)?(?:\s+UNSIGNED)?\s+NOT\s+NULL\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/gi, 'SERIAL PRIMARY KEY')
     .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'BIGINT')
     .replace(/\bINT\s+UNSIGNED\b/gi, 'INTEGER')
-    .replace(/\bTINYINT\s*\(\s*1\s*\)/gi, 'SMALLINT')
+    .replace(/\bSMALLINT\s+UNSIGNED\b/gi, 'SMALLINT')
+    .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
     .replace(/\bDATETIME\b/gi, 'TIMESTAMP')
     .replace(/\bMEDIUMTEXT\b|\bLONGTEXT\b/gi, 'TEXT')
     .replace(/\bAUTO_INCREMENT\b/gi, '')
     .replace(/\bENGINE\s*=\s*\w+/gi, '')
     .replace(/\bDEFAULT\s+CHARSET\s*=\s*\w+/gi, '')
+    .replace(/\bON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\))?/gi, '')
     .replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/gi, 'TEXT');
   q = q.replace(/DATE_ADD\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s+(\d+)\s+(MINUTE|MINUTES|HOUR|HOURS|DAY|DAYS|SECOND|SECONDS)\s*\)/gi,
     (_, n, unit) => "(CURRENT_TIMESTAMP + INTERVAL '" + n + ' ' + unit.toLowerCase() + "')");
