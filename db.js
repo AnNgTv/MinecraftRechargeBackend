@@ -58,13 +58,13 @@ function translateModify(sql) {
   const notNull = /\bNOT\s+NULL\b/i.test(definition);
   const nullable = /\bNULL\b/i.test(definition) && !notNull;
   let type = definition.replace(/\bNOT\s+NULL\b|\bNULL\b|\bDEFAULT\s+('(?:''|[^'])*'|[-+]?\d+(?:\.\d+)?|CURRENT_TIMESTAMP(?:\(\))?)/ig, '').trim();
-  type = type.replace(/\\bENUM\\s*\\((?:'[^']*'\\s*,?\\s*)+\\)/i, 'TEXT')
-    .replace(/\\bBIGINT\\s+UNSIGNED\\b/gi, 'NUMERIC(20,0)')
-    .replace(/\\bINT\\s+UNSIGNED\\b/gi, 'BIGINT')
-    .replace(/\\bSMALLINT\\s+UNSIGNED\\b/gi, 'INTEGER')
-    .replace(/\\bTINYINT(?:\\s*\\(\\s*\\d+\\s*\\))?/gi, 'SMALLINT')
-    .replace(/\\bDATETIME\\b/i, 'TIMESTAMP')
-    .replace(/\\bUNSIGNED\\b/ig, '');
+  type = type.replace(/\bENUM\s*\((?:'[^']*'\s*,?\s*)+\)/i, 'TEXT')
+    .replace(/\bBIGINT\s+UNSIGNED\b/gi, 'NUMERIC(20,0)')
+    .replace(/\bINT\s+UNSIGNED\b/gi, 'BIGINT')
+    .replace(/\bSMALLINT\s+UNSIGNED\b/gi, 'INTEGER')
+    .replace(/\bTINYINT(?:\s*\(\s*\d+\s*\))?/gi, 'SMALLINT')
+    .replace(/\bDATETIME\b/i, 'TIMESTAMP')
+    .replace(/\bUNSIGNED\b/ig, '');
   if (!type) throw new Error('Unsupported MySQL MODIFY definition: ' + sql);
   const clauses = ['ALTER COLUMN "' + column + '" TYPE ' + type];
   if (defaultMatch) clauses.push('ALTER COLUMN "' + column + '" SET DEFAULT ' + defaultMatch[1].replace(/\(\)/g, ''));
@@ -114,19 +114,19 @@ function convertIfExpressions(sql) {
     const ch = sql[i];
     if (quote) {
       out += ch;
-      if (ch === quote && sql[i - 1] !== '\\\\') quote = null;
+      if (ch === quote && sql[i - 1] !== '\\') quote = null;
       i++;
       continue;
     }
     if (ch === "'" || ch === '"') { quote = ch; out += ch; i++; continue; }
-    const match = sql.slice(i).match(/^IF\\s*\\(/i);
+    const match = sql.slice(i).match(/^IF\s*\(/i);
     if (!match) { out += ch; i++; continue; }
     const open = i + match[0].length - 1;
     let depth = 1, j = open + 1, innerQuote = null;
     for (; j < sql.length && depth > 0; j++) {
       const c = sql[j];
       if (innerQuote) {
-        if (c === innerQuote && sql[j - 1] !== '\\\\') innerQuote = null;
+        if (c === innerQuote && sql[j - 1] !== '\\') innerQuote = null;
       } else if (c === "'" || c === '"') innerQuote = c;
       else if (c === '(') depth++;
       else if (c === ')') depth--;
