@@ -26,7 +26,7 @@ app.use(cors({
     }
 }));
 app.use(bodyParser.json({ verify: (req, res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
-app.use(bodyParser.urlencoded({ extended: true }));
+app.use(bodyParser.urlencoded({ extended: true, verify: (req, res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
 
 const PORT = process.env.PORT || 3000;
 const DATABASE_FILE = path.join(__dirname, 'recharges.json');
