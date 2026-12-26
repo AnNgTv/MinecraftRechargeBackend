@@ -15,6 +15,8 @@ const crypto = require('crypto');
 const { createAuthRateLimiter } = require('./auth-rate-limit');
 
 const app = express();
+// Render terminates the public connection at one trusted proxy hop.
+app.set('trust proxy', 1);
 const allowedOrigins = new Set(
     String(process.env.CORS_ALLOWED_ORIGINS || 'https://anngtv.github.io')
         .split(',').map(origin => origin.trim()).filter(Boolean)
