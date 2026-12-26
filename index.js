@@ -385,11 +385,15 @@ async function executeMcCommand(command) {
 // Minecraft plugin -> backend: authoritative snapshot from LuckPerms, PlayerPoints and Vault.
 app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
     const { uuid, username, rank, points, balance } = req.body || {};
-    if (!/^[0-9a-f-]{36}$/i.test(String(uuid || '')) || !validMinecraftUsername(username) ||
-        typeof rank !== 'string' || rank.length < 1 || rank.length > 64 ||
-        !Number.isSafeInteger(Number(points)) || Number(points) < 0 ||
-        !Number.isFinite(Number(balance)) || Number(balance) < 0) {
-        return res.status(400).json({ status: 'error', message: 'Invalid player snapshot' });
+    const invalidFields = [];
+    if (!/^[0-9a-f-]{36}$/i.test(String(uuid || ''))) invalidFields.push('uuid');
+    if (!validMinecraftUsername(username)) invalidFields.push('username');
+    if (typeof rank !== 'string' || rank.trim().length < 1 || rank.length > 64) invalidFields.push('rank');
+    if (!Number.isSafeInteger(Number(points)) || Number(points) < 0) invalidFields.push('points');
+    if (!Number.isFinite(Number(balance)) || Number(balance) < 0) invalidFields.push('balance');
+    if (invalidFields.length) {
+        console.warn('Minecraft sync rejected: invalid fields', invalidFields.join(','));
+        return res.status(400).json({ status: 'error', message: 'Invalid player snapshot', fields: invalidFields });
     }
     try {
         await ensureSyncSchema();
