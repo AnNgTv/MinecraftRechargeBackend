@@ -386,11 +386,21 @@ async function executeMcCommand(command) {
 app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
     const { uuid, username, rank, points, balance } = req.body || {};
     const invalidFields = [];
+    const pointsText = typeof points === 'string'
+        ? points
+        : (typeof points === 'number' && Number.isSafeInteger(points) ? String(points) : '');
+    let pointsBigInt = null;
+    if (/^(0|[1-9]\\d*)$/.test(pointsText)) {
+        try { pointsBigInt = BigInt(pointsText); } catch { pointsBigInt = null; }
+    }
+    // PlayerPoints values are transported as decimal strings to avoid JSON/JS
+    // precision loss for large integer balances (MySQL BIGINT UNSIGNED).
+    if (pointsBigInt === null || pointsBigInt > 18446744073709551615n) invalidFields.push('points');
     if (!/^[0-9a-f-]{36}$/i.test(String(uuid || ''))) invalidFields.push('uuid');
     if (!validMinecraftUsername(username)) invalidFields.push('username');
-    if (typeof rank !== 'string' || rank.trim().length < 1 || rank.length > 64) invalidFields.push('rank');
-    if (!Number.isSafeInteger(Number(points)) || Number(points) < 0) invalidFields.push('points');
-    if (!Number.isFinite(Number(balance)) || Number(balance) < 0) invalidFields.push('balance');
+    if (typeof rank !== 'string' || rank.trim().length < 1 || rank.trim().length > 64) invalidFields.push('rank');
+    const balanceNumber = Number(balance);
+    if (!Number.isFinite(balanceNumber) || balanceNumber < 0) invalidFields.push('balance');
     if (invalidFields.length) {
         console.warn('Minecraft sync rejected: invalid fields', invalidFields.join(','));
         return res.status(400).json({ status: 'error', message: 'Invalid player snapshot', fields: invalidFields });
@@ -402,7 +412,7 @@ app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
             VALUES (?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE username=VALUES(username), rank_name=VALUES(rank_name),
             points=VALUES(points), balance=VALUES(balance), synced_at=CURRENT_TIMESTAMP`,
-            [String(uuid).toLowerCase(), username, rank, String(points), String(balance)]);
+            [String(uuid).toLowerCase(), username, rank.trim(), pointsBigInt.toString(), String(balanceNumber)]);
         return res.json({ status: 'success', synced: true });
     } catch (err) {
         console.error('Minecraft sync failed:', err.code || 'DB_ERROR');
