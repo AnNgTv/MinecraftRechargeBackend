@@ -28,22 +28,22 @@ function createPool() {
       port: Number(parsed.port || 3306),
       user: decodeURIComponent(parsed.username),
       password: decodeURIComponent(parsed.password),
-      database: decodeURIComponent(parsed.pathname.replace(/^\\//, '')),
+      database: decodeURIComponent(parsed.pathname.slice(1)),
       ssl
     };
   } else {
     config = {
-      host: process.env.MYSQL_HOST || process.env.DB_HOST,
-      port: Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3306),
-      user: process.env.MYSQL_USER || process.env.DB_USER,
-      password: process.env.MYSQL_PASSWORD || process.env.DB_PASS,
-      database: process.env.MYSQL_DATABASE || process.env.DB_NAME,
+      host: process.env.MYSQL_HOST,
+      port: Number(process.env.MYSQL_PORT || 3306),
+      user: process.env.MYSQL_USER,
+      password: process.env.MYSQL_PASSWORD,
+      database: process.env.MYSQL_DATABASE,
       ssl
     };
   }
 
   if (!config.uri && (!config.host || !config.user || !config.password || !config.database)) {
-    throw new Error('MYSQL_URL or MYSQL_HOST/MYSQL_USER/MYSQL_PASSWORD/MYSQL_DATABASE (DB_* aliases supported) is required.');
+    throw new Error('MYSQL_URL or MYSQL_HOST/MYSQL_USER/MYSQL_PASSWORD/MYSQL_DATABASE is required.');
   }
 
   const pool = mysql.createPool({
@@ -53,14 +53,10 @@ function createPool() {
     queueLimit: 0,
     enableKeepAlive: true,
     connectTimeout: 10000,
+    timezone: 'Z',
     charset: 'utf8mb4'
   });
 
-  pool.on('connection', connection => {
-    connection.query("SET time_zone = '+00:00'").catch(err => {
-      console.error('[MySQL] Could not set session time zone:', err.code || 'DB_ERROR');
-    });
-  });
   pool.on('error', err => console.error('[MySQL] Pool error:', err.code || 'DB_ERROR'));
   return pool;
 }
