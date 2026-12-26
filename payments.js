@@ -494,4 +494,4 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
   return Promise.all([ensurePaymentSchema(pool), ensureWalletSchema(pool)]);
 }
 
-module.exports = { registerPayments, ensurePaymentSchema };
+module.exports = { registerPayments, ensurePaymentSchema, validSePayWebhook, extractPaymentCode };
