@@ -311,8 +311,11 @@ const authenticateToken = (req, res, next) => {
     const token = authHeader && authHeader.split(' ')[1];
     if (!token) return res.status(401).json({ message: 'Bạn chưa đăng nhập' });
 
-    jwt.verify(token, JWT_SECRET, (err, user) => {
-        if (err) return res.status(403).json({ message: 'Phiên đăng nhập hết hạn' });
+    jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }, (err, user) => {
+        if (err || !user || typeof user.username !== 'string' ||
+            !/^[A-Za-z0-9_]{3,16}$/.test(user.username)) {
+            return res.status(403).json({ message: 'Phiên đăng nhập hết hạn' });
+        }
         req.user = user;
         next();
     });
@@ -860,7 +863,7 @@ app.post('/api/auth/login', async (req, res) => {
             return res.status(400).json({ message: 'Sai mật khẩu' });
         }
         
-        const token = jwt.sign({ username: user.username }, JWT_SECRET, { expiresIn: '7d' });
+        const token = jwt.sign({ username: user.username }, JWT_SECRET, { algorithm: 'HS256', expiresIn: '7d' });
         res.json({ status: 'success', token, username: user.username });
     } catch (err) {
         console.error('Login Error:', err);
