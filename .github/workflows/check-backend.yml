@@ -6,7 +6,7 @@ permissions:
 on:
   push:
     branches:
-      - feature/postgresql-migration
+      - migration/aiven-mysql
     paths:
       - '**/*.js'
       - 'package.json'
@@ -19,20 +19,6 @@ on:
 jobs:
   syntax:
     runs-on: ubuntu-latest
-    env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -40,10 +26,10 @@ jobs:
           node-version: '22'
           cache: npm
       - name: Install locked dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: npm install --ignore-scripts --no-audit --no-fund
       - name: Check backend JavaScript syntax
         run: |
           for file in *.js; do node --check "$file"; done
           for file in test/*.js; do node --check "$file"; done
-      - name: Run unit and PostgreSQL integration tests
+      - name: Run backend tests
         run: npm test

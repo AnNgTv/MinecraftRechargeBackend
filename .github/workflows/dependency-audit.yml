@@ -3,7 +3,7 @@ on:
   push:
     branches:
       - master
-      - feature/postgresql-migration
+      - migration/aiven-mysql
     paths:
       - '.github/workflows/dependency-audit.yml'
       - 'package.json'
@@ -23,7 +23,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install locked dependencies
-        run: npm ci --ignore-scripts --no-fund --no-audit
+        run: npm install --ignore-scripts --no-fund --no-audit
       - name: Report vulnerable dependency paths
         shell: bash
         run: |

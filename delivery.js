@@ -396,7 +396,7 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             if (rows[0]?.status === 'pending') return res.status(409).json({ status: 'error', message: 'Đơn của bạn đang chờ Owner xét duyệt.' });
             await pool.execute(`INSERT INTO nightmare_delivery_shipper_applications (username,reason,status,reviewed_by,reviewed_at)
                 VALUES (?,?,'pending',NULL,NULL)
-                ON CONFLICT (username) DO UPDATE SET reason=EXCLUDED.reason,status='pending',reviewed_by=NULL,reviewed_at=NULL`,
+                ON DUPLICATE KEY UPDATE reason=VALUES(reason),status='pending',reviewed_by=NULL,reviewed_at=NULL`,
                 [username, reason]);
             return res.status(201).json({ status: 'success', message: 'Đã gửi đơn xin làm Shipper. Vui lòng chờ Owner xét duyệt.' });
         } catch (err) {
@@ -422,7 +422,7 @@ function registerDelivery(app, pool, authenticateToken, requireWebsiteOwner, req
             if (rows[0]?.status === 'pending') return res.status(409).json({ status: 'error', message: 'Đơn của bạn đang chờ Owner xét duyệt.' });
             await pool.execute(`INSERT INTO nightmare_delivery_shipper_applications (username,reason,status,reviewed_by,reviewed_at)
                 VALUES (?,?,'pending',NULL,NULL)
-                ON CONFLICT (username) DO UPDATE SET reason=EXCLUDED.reason,status='pending',reviewed_by=NULL,reviewed_at=NULL`,
+                ON DUPLICATE KEY UPDATE reason=VALUES(reason),status='pending',reviewed_by=NULL,reviewed_at=NULL`,
                 [username, reason]);
             return res.status(201).json({ status: 'success', message: 'Đã gửi đơn xin làm Shipper. Vui lòng chờ Owner xét duyệt.' });
         } catch (err) {
