@@ -448,9 +448,9 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
       if (paid.affectedRows) {
         if (order.transaction_type === 'recharge') {
           await conn.execute(`INSERT INTO nightmare_wallet_accounts (username,balance_vnd,total_deposited_vnd)
-            VALUES (?,?,?) ON CONFLICT (username) DO UPDATE SET
-            balance_vnd=nightmare_wallet_accounts.balance_vnd+EXCLUDED.balance_vnd,
-            total_deposited_vnd=nightmare_wallet_accounts.total_deposited_vnd+EXCLUDED.total_deposited_vnd`,
+            VALUES (?,?,?) ON DUPLICATE KEY UPDATE
+            balance_vnd=nightmare_wallet_accounts.balance_vnd+VALUES(balance_vnd),
+            total_deposited_vnd=nightmare_wallet_accounts.total_deposited_vnd+VALUES(total_deposited_vnd)`,
             [order.username, amount, amount]);
           await conn.execute(`INSERT INTO nightmare_wallet_transactions
             (id,username,transaction_type,amount_vnd,points,reference_id,description)
