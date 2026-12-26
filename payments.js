@@ -376,8 +376,20 @@ function registerPayments(app, pool, authenticateToken, executeMcCommand, requir
   app.post('/webhooks/sepay', async (req, res) => {
     if (!validSePayWebhook(req)) return res.status(401).json({ status: 'error', message: 'Invalid webhook signature.' });
     let payload;
-    try { payload = JSON.parse(req.rawBody.toString('utf8')); }
-    catch { return res.status(400).json({ status: 'error', message: 'Invalid JSON.' }); }
+    try {
+      const contentType = String(req.get('content-type') || '').toLowerCase();
+      const raw = req.rawBody.toString('utf8');
+      if (contentType.includes('application/json') || !contentType) {
+        payload = JSON.parse(raw);
+      } else if (contentType.includes('application/x-www-form-urlencoded')) {
+        payload = Object.fromEntries(new URLSearchParams(raw).entries());
+      } else {
+        return res.status(415).json({ status: 'error', message: 'Unsupported webhook content type.' });
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('INVALID_PAYLOAD');
+    } catch {
+      return res.status(400).json({ status: 'error', message: 'Invalid webhook payload.' });
+    }
 
     const transactionId = String(payload.id ?? '');
     const amount = Number(payload.transferAmount);
