@@ -17,7 +17,7 @@ function createPool() {
     const ca = process.env.MYSQL_SSL_CA;
     ssl = ca
       ? { ca: ca.includes('BEGIN CERTIFICATE') ? ca : Buffer.from(ca, 'base64').toString('utf8'), rejectUnauthorized: true }
-      : { rejectUnauthorized: false };
+      : { rejectUnauthorized: true };
   }
 
   let config;
@@ -42,7 +42,7 @@ function createPool() {
     };
   }
 
-  if (!config.uri && (!config.host || !config.user || !config.password || !config.database)) {
+  if (!config.host || !config.user || !config.password || !config.database) {
     throw new Error('MYSQL_URL or MYSQL_HOST/MYSQL_USER/MYSQL_PASSWORD/MYSQL_DATABASE is required.');
   }
 
