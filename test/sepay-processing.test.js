@@ -65,9 +65,9 @@ async function setup({ order, duplicate = false } = {}) {
       if (sql.includes("SET status='amount_mismatch'")) { state.eventStatus = 'amount_mismatch'; return [{ affectedRows: 1 }, []]; }
       if (sql.includes("SET status='late_payment_review'")) { state.eventStatus = 'late_payment_review'; return [{ affectedRows: 1 }, []]; }
       if (sql.includes("SET status='needs_review'")) { state.needsReview = true; return [{ affectedRows: 1 }, []]; }
-      if (sql.includes("SET status='paid'")) { state.orderStatus = 'paid'; return [{ affectedRows: 1 }, []]; }
+      if (sql.includes("UPDATE nightmare_payment_events SET status='paid'")) { state.eventStatus = 'paid'; return [{ affectedRows: 1 }, []]; }
+      if (sql.includes("UPDATE nightmare_payment_orders SET status='paid'")) { state.orderStatus = 'paid'; return [{ affectedRows: 1 }, []]; }
       if (sql.includes('INSERT INTO nightmare_game_commands')) { state.commands++; return [{ affectedRows: 1 }, []]; }
-      if (sql.includes("SET status='paid',order_id")) { state.eventStatus = 'paid'; return [{ affectedRows: 1 }, []]; }
       throw new Error('Unexpected SQL in test: ' + sql);
     }
   };
