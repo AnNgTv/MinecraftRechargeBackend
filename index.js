@@ -12,6 +12,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { createPool } = require('./db');
 const crypto = require('crypto');
+const { createAuthRateLimiter } = require('./auth-rate-limit');
 
 const app = express();
 const allowedOrigins = new Set(
@@ -821,7 +822,10 @@ app.get('/internal/discord/player/:discordId', requireDiscordKey, async (req, re
 });
 // --- API AUTH ---
 
-app.post('/api/auth/register', async (req, res) => {
+const limitAuthRegister = createAuthRateLimiter({ windowMs: 60 * 60 * 1000, limits: { ip: 8, username: 2 } });
+const limitAuthLogin = createAuthRateLimiter({ windowMs: 15 * 60 * 1000, limits: { ip: 30, username: 8 } });
+
+app.post('/api/auth/register', limitAuthRegister, async (req, res) => {
     const { username, password } = req.body || {};
     if (!validMinecraftUsername(username) || typeof password !== 'string' || password.length < 8 || password.length > 128) {
         return res.status(400).json({ message: 'Tên tài khoản hoặc mật khẩu không hợp lệ (mật khẩu tối thiểu 8 ký tự).' });
@@ -847,7 +851,7 @@ app.post('/api/auth/register', async (req, res) => {
     }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', limitAuthLogin, async (req, res) => {
     const { username, password } = req.body || {};
     if (!validMinecraftUsername(username) || typeof password !== 'string' || password.length < 1 || password.length > 128) {
         return res.status(400).json({ message: 'Thông tin đăng nhập không hợp lệ.' });
