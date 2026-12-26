@@ -20,23 +20,34 @@ function createPool() {
       : { rejectUnauthorized: false };
   }
 
-  const config = uri
-    ? { uri, ssl }
-    : {
-        host: process.env.MYSQL_HOST || process.env.DB_HOST,
-        port: Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3306),
-        user: process.env.MYSQL_USER || process.env.DB_USER,
-        password: process.env.MYSQL_PASSWORD || process.env.DB_PASS,
-        database: process.env.MYSQL_DATABASE || process.env.DB_NAME,
-        ssl
-      };
+  let config;
+  if (uri) {
+    const parsed = new URL(uri);
+    config = {
+      host: parsed.hostname,
+      port: Number(parsed.port || 3306),
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database: decodeURIComponent(parsed.pathname.replace(/^\\//, '')),
+      ssl
+    };
+  } else {
+    config = {
+      host: process.env.MYSQL_HOST || process.env.DB_HOST,
+      port: Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3306),
+      user: process.env.MYSQL_USER || process.env.DB_USER,
+      password: process.env.MYSQL_PASSWORD || process.env.DB_PASS,
+      database: process.env.MYSQL_DATABASE || process.env.DB_NAME,
+      ssl
+    };
+  }
 
   if (!config.uri && (!config.host || !config.user || !config.password || !config.database)) {
     throw new Error('MYSQL_URL or MYSQL_HOST/MYSQL_USER/MYSQL_PASSWORD/MYSQL_DATABASE (DB_* aliases supported) is required.');
   }
 
   const pool = mysql.createPool({
-    ...(config.uri ? config.uri : config),
+    ...config,
     waitForConnections: true,
     connectionLimit: Number(process.env.MYSQL_POOL_MAX || process.env.DB_POOL_MAX || 10),
     queueLimit: 0,
