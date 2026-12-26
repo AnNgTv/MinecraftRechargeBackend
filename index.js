@@ -390,7 +390,7 @@ app.post('/internal/sync/player', requirePluginKey, async (req, res) => {
         ? points
         : (typeof points === 'number' && Number.isSafeInteger(points) ? String(points) : '');
     let pointsBigInt = null;
-    if (/^(0|[1-9]\\d*)$/.test(pointsText)) {
+    if (/^(0|[1-9]\d*)$/.test(pointsText)) {
         try { pointsBigInt = BigInt(pointsText); } catch { pointsBigInt = null; }
     }
     // PlayerPoints values are transported as decimal strings to avoid JSON/JS
