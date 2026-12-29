@@ -42,7 +42,7 @@ if (!JWT_SECRET) {
 
 // MySQL connection shared by backend modules.
 const pool = createPool();
-const PLUGIN_SHARED_KEY = process.env.PLUGIN_SHARED_KEY || '';
+const PLUGIN_SHARED_KEY = String(process.env.PLUGIN_SHARED_KEY || '').trim();
 const ADMIN_SHARED_KEY = process.env.ADMIN_SHARED_KEY || process.env['admin-shared-key'] || '';
 const DISCORD_BOT_SHARED_KEY = process.env.DISCORD_BOT_SHARED_KEY || '';
 
