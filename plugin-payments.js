@@ -19,6 +19,10 @@ function registerPluginPayments(app, pool, requirePluginKey) {
     const destination = String(req.body?.destination || '').toLowerCase();
     if (!USERNAME_RE.test(username) || !AMOUNTS.includes(amount) ||
         !['wallet', 'points'].includes(destination)) {
+      console.warn('[Plugin payments] Order rejected:', JSON.stringify({
+        reason: 'INVALID_INPUT', usernameValid: USERNAME_RE.test(username),
+        amountAllowed: AMOUNTS.includes(amount), destinationValid: ['wallet', 'points'].includes(destination)
+      }));
       return res.status(400).json({ status: 'error', message: 'Invalid username, amount, or destination.' });
     }
 
@@ -29,6 +33,11 @@ function registerPluginPayments(app, pool, requirePluginKey) {
       process.env.SEPAY_ACCOUNT_NUMBER);
     if (!bankReady || !Number.isSafeInteger(rate) || rate < 1 ||
         !Number.isSafeInteger(eventBonus) || eventBonus < 0 || eventBonus > 200) {
+      console.error('[Plugin payments] Order rejected:', JSON.stringify({
+        reason: 'PAYMENT_CONFIG_INVALID', bankReady,
+        pointsRateValid: Number.isSafeInteger(rate) && rate >= 1,
+        eventBonusValid: Number.isSafeInteger(eventBonus) && eventBonus >= 0 && eventBonus <= 200
+      }));
       return res.status(503).json({ status: 'error', message: 'Bank payment is not fully configured.' });
     }
 
@@ -44,6 +53,7 @@ function registerPluginPayments(app, pool, requirePluginKey) {
       );
       if (!players.length) {
         await conn.rollback();
+        console.warn('[Plugin payments] Order rejected:', JSON.stringify({ reason: 'PLAYER_NOT_SYNCED', username }));
         return res.status(409).json({ status: 'error', message: 'Player has not synchronized with the Minecraft server yet.' });
       }
       const [pending] = await conn.execute(
@@ -52,6 +62,7 @@ function registerPluginPayments(app, pool, requirePluginKey) {
       );
       if (pending.length) {
         await conn.rollback();
+        console.warn('[Plugin payments] Order rejected:', JSON.stringify({ reason: 'PENDING_ORDER_EXISTS', username }));
         return res.status(409).json({ status: 'error', message: 'You already have a pending payment order.', pendingOrderId: pending[0].id });
       }
 
@@ -106,7 +117,10 @@ function registerPluginPayments(app, pool, requirePluginKey) {
       });
     } catch (err) {
       if (conn) await conn.rollback().catch(() => {});
-      console.error('[Plugin payments] Order creation failed:', err.code || 'DB_ERROR');
+      console.error('[Plugin payments] Order creation failed:', JSON.stringify({
+        reason: 'DATABASE_OR_INSERT_FAILURE', code: err.code || 'DB_ERROR',
+        errno: err.errno || null, sqlState: err.sqlState || null
+      }));
       return res.status(503).json({ status: 'error', message: 'Could not create payment order.' });
     } finally {
       if (conn) conn.release();
