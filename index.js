@@ -102,7 +102,7 @@ async function ensureDiscordSchema() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 }
 function requirePluginKey(req, res, next) {
-    const supplied = req.get('X-Plugin-Key') || '';
+    const supplied = String(req.get('X-Plugin-Key') || '').trim();
     if (!PLUGIN_SHARED_KEY || supplied.length !== PLUGIN_SHARED_KEY.length ||
         !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(PLUGIN_SHARED_KEY))) {
         return res.status(403).json({ status: 'error', message: 'Plugin authentication failed' });
